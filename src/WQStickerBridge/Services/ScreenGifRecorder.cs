@@ -20,10 +20,10 @@ public static class ScreenGifRecorder
     public static async Task<List<CapturedGifFrame>> RecordRawFramesAsync(
         Rectangle physicalRect,
         CancellationToken stopToken,
-        int maxDurationMs = 6500,
+        int maxDurationMs = 15000,
         Action<int, double>? onProgress = null)
     {
-        var frames = new List<CapturedGifFrame>(120);
+        var frames = new List<CapturedGifFrame>(260);
         var sw = Stopwatch.StartNew();
 
         try

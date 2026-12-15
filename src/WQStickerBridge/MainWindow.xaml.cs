@@ -769,12 +769,12 @@ public partial class MainWindow : Window
         }
 
         hud.Show();
-        SetStatus("正在录制微信动图，建议录满 1.5~2 个循环后点击停止（最长 6.5 秒）...");
+        SetStatus("正在录制微信动图，建议录满 1.5~2 个循环后点击停止（最长 15 秒 / 约 250 帧）...");
 
         var rawFrames = await Task.Run(() => ScreenGifRecorder.RecordRawFramesAsync(
             physicalRect,
             cts.Token,
-            maxDurationMs: 6500,
+            maxDurationMs: 15000,
             onProgress: (frames, secs) =>
             {
                 Dispatcher.BeginInvoke(() => hud.UpdateProgress(frames, secs));

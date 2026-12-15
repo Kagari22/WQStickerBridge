@@ -16,6 +16,7 @@ public partial class GifLoopEditorWindow : Window
 {
     private readonly IReadOnlyList<CapturedGifFrame> _frames;
     private readonly List<BitmapImage> _wpfFrames = new();
+    private readonly List<BitmapImage> _thumbFrames = new();
     private readonly List<Border> _filmstripBorders = new();
     private readonly LoopDetectionResult _autoDetection;
     private readonly DispatcherTimer _playTimer;
@@ -26,6 +27,7 @@ public partial class GifLoopEditorWindow : Window
     private double _speedMultiplier = 1.0;
     private bool _isPlaying = true;
     private bool _suppressSliderEvent;
+    private bool _suppressTimelineScrollSync;
 
     public byte[]? ExportedBytes { get; private set; }
     public bool ExportedIsAnimated { get; private set; }
@@ -37,23 +39,38 @@ public partial class GifLoopEditorWindow : Window
         _frames = frames;
         _autoDetection = autoDetection;
 
-        // Decode frames once into frozen WPF BitmapImages for silky-smooth 60Hz preview & filmstrip
+        // Decode full preview frames + lightweight 64px filmstrip thumbnails for instant 250+ frame scrolling
         foreach (var frame in frames)
         {
-            using var ms = new MemoryStream(frame.PngBytes);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
-            _wpfFrames.Add(bmp);
+            using (var ms = new MemoryStream(frame.PngBytes))
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+                _wpfFrames.Add(bmp);
+            }
+
+            using (var msThumb = new MemoryStream(frame.PngBytes))
+            {
+                var thumb = new BitmapImage();
+                thumb.BeginInit();
+                thumb.CacheOption = BitmapCacheOption.OnLoad;
+                thumb.DecodePixelWidth = 64;
+                thumb.StreamSource = msThumb;
+                thumb.EndInit();
+                thumb.Freeze();
+                _thumbFrames.Add(thumb);
+            }
         }
 
         _playTimer = new DispatcherTimer(DispatcherPriority.Render);
         _playTimer.Tick += OnPlayTick;
 
         BuildFilmstrip();
+        TotalFramesHint.Text = $"共 {_frames.Count} 帧";
         ApplyDetectionBanner(autoDetection);
 
         _suppressSliderEvent = true;
@@ -88,12 +105,12 @@ public partial class GifLoopEditorWindow : Window
         FilmstripPanel.Children.Clear();
         _filmstripBorders.Clear();
 
-        for (int i = 0; i < _wpfFrames.Count; i++)
+        for (int i = 0; i < _thumbFrames.Count; i++)
         {
             int idx = i;
             var img = new System.Windows.Controls.Image
             {
-                Source = _wpfFrames[i],
+                Source = _thumbFrames[i],
                 Width = 42,
                 Height = 42,
                 Stretch = Stretch.UniformToFill
@@ -262,18 +279,100 @@ public partial class GifLoopEditorWindow : Window
         int s = (int)Math.Round(StartSlider.Value);
         int en = (int)Math.Round(EndSlider.Value);
 
-        if (ReferenceEquals(sender, StartSlider) && s > en)
+        bool startChanged = ReferenceEquals(sender, StartSlider);
+        if (startChanged && s > en)
             en = s;
-        else if (ReferenceEquals(sender, EndSlider) && en < s)
+        else if (!startChanged && en < s)
             s = en;
 
         SetRange(s, en);
+        ScrollFrameIntoView(startChanged ? _startIndex : _endIndex);
     }
 
-    private void OnStartMinusClick(object sender, RoutedEventArgs e) => SetRange(_startIndex - 1, _endIndex);
-    private void OnStartPlusClick(object sender, RoutedEventArgs e) => SetRange(Math.Min(_startIndex + 1, _endIndex), _endIndex);
-    private void OnEndMinusClick(object sender, RoutedEventArgs e) => SetRange(_startIndex, Math.Max(_endIndex - 1, _startIndex));
-    private void OnEndPlusClick(object sender, RoutedEventArgs e) => SetRange(_startIndex, _endIndex + 1);
+    private void OnStartMinusClick(object sender, RoutedEventArgs e)
+    {
+        SetRange(_startIndex - 1, _endIndex);
+        ScrollFrameIntoView(_startIndex);
+    }
+
+    private void OnStartPlusClick(object sender, RoutedEventArgs e)
+    {
+        SetRange(Math.Min(_startIndex + 1, _endIndex), _endIndex);
+        ScrollFrameIntoView(_startIndex);
+    }
+
+    private void OnEndMinusClick(object sender, RoutedEventArgs e)
+    {
+        SetRange(_startIndex, Math.Max(_endIndex - 1, _startIndex));
+        ScrollFrameIntoView(_endIndex);
+    }
+
+    private void OnEndPlusClick(object sender, RoutedEventArgs e)
+    {
+        SetRange(_startIndex, _endIndex + 1);
+        ScrollFrameIntoView(_endIndex);
+    }
+
+    private void ScrollFrameIntoView(int frameIndex)
+    {
+        if (frameIndex < 0 || frameIndex >= _filmstripBorders.Count) return;
+
+        const double itemWidth = 50.0; // 46px border + 4px horizontal margin
+        double itemLeft = frameIndex * itemWidth;
+        double itemRight = itemLeft + itemWidth;
+        double viewLeft = FilmstripScroll.HorizontalOffset;
+        double viewRight = viewLeft + FilmstripScroll.ViewportWidth;
+
+        if (itemLeft < viewLeft)
+        {
+            FilmstripScroll.ScrollToHorizontalOffset(Math.Max(0, itemLeft - 16));
+        }
+        else if (itemRight > viewRight)
+        {
+            FilmstripScroll.ScrollToHorizontalOffset(Math.Max(0, itemRight - FilmstripScroll.ViewportWidth + 16));
+        }
+    }
+
+    private void OnFilmstripMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        double step = e.Delta > 0 ? -150 : 150;
+        double next = Math.Clamp(FilmstripScroll.HorizontalOffset + step, 0, FilmstripScroll.ScrollableWidth);
+        FilmstripScroll.ScrollToHorizontalOffset(next);
+        e.Handled = true;
+    }
+
+    private void OnFilmstripScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (_suppressTimelineScrollSync) return;
+
+        _suppressTimelineScrollSync = true;
+        double max = FilmstripScroll.ScrollableWidth;
+        TimelineScrollSlider.IsEnabled = max > 0.5;
+        TimelineScrollSlider.Maximum = Math.Max(1, max);
+        TimelineScrollSlider.Value = max > 0.5 ? FilmstripScroll.HorizontalOffset : 0;
+        _suppressTimelineScrollSync = false;
+    }
+
+    private void OnTimelineScrollSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressTimelineScrollSync || !IsLoaded) return;
+
+        _suppressTimelineScrollSync = true;
+        FilmstripScroll.ScrollToHorizontalOffset(TimelineScrollSlider.Value);
+        _suppressTimelineScrollSync = false;
+    }
+
+    private void OnScrollLeftClick(object sender, RoutedEventArgs e)
+    {
+        double next = Math.Max(0, FilmstripScroll.HorizontalOffset - Math.Max(150, FilmstripScroll.ViewportWidth * 0.7));
+        FilmstripScroll.ScrollToHorizontalOffset(next);
+    }
+
+    private void OnScrollRightClick(object sender, RoutedEventArgs e)
+    {
+        double next = Math.Min(FilmstripScroll.ScrollableWidth, FilmstripScroll.HorizontalOffset + Math.Max(150, FilmstripScroll.ViewportWidth * 0.7));
+        FilmstripScroll.ScrollToHorizontalOffset(next);
+    }
 
     private void OnAutoDetectClick(object sender, RoutedEventArgs e)
     {

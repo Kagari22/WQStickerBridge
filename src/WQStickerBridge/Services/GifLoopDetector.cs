@@ -34,7 +34,7 @@ public sealed class LoopDetectionResult
 /// </summary>
 public static class GifLoopDetector
 {
-    private const int FingerSize = 32; // 32x32 RGB fingerprint per frame
+    private const int FingerSize = 24; // 24x24 RGB fingerprint per frame (fast even for 250+ frames)
 
     public static LoopDetectionResult DetectBestLoop(IReadOnlyList<CapturedGifFrame> frames)
     {
