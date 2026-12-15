@@ -1,0 +1,110 @@
+<UserControl x:Class="WQStickerBridge.Controls.StickerTileControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:gif="https://github.com/XamlAnimatedGif/XamlAnimatedGif"
+             Margin="4"
+             Cursor="Hand"
+             MouseEnter="OnTileMouseEnter"
+             MouseLeave="OnTileMouseLeave"
+             PreviewMouseLeftButtonDown="OnTilePreviewMouseLeftButtonDown"
+             PreviewMouseMove="OnTilePreviewMouseMove"
+             PreviewMouseLeftButtonUp="OnTilePreviewMouseLeftButtonUp">
+
+    <UserControl.ContextMenu>
+        <ContextMenu Background="#1E222B" Foreground="#E8ECF4" BorderBrush="#323946">
+            <MenuItem Header="👁️ 用默认看图软件打开" Click="OnMenuOpenViewerClick" />
+            <MenuItem Header="📋 复制表情 (QQ动图兼容)" Click="OnMenuCopyClick" />
+            <MenuItem x:Name="FavoriteMenuItem" Header="⭐ 收藏 / 取消收藏" Click="OnMenuFavoriteClick" />
+            <MenuItem Header="✏️ 重命名 / 编辑标签" Click="OnMenuEditClick" />
+            <Separator Background="#2F3542" />
+            <MenuItem Header="📂 在资源管理器中定位" Click="OnMenuOpenLocationClick" />
+            <MenuItem Header="🗑️ 从表情库删除" Click="OnMenuDeleteClick" Foreground="#FF6B6B" />
+        </ContextMenu>
+    </UserControl.ContextMenu>
+
+    <Border x:Name="CardBorder"
+            CornerRadius="12"
+            Background="#1D2129"
+            BorderBrush="#2A303C"
+            BorderThickness="1.2"
+            SnapsToDevicePixels="True"
+            RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+            <ScaleTransform x:Name="CardScale" ScaleX="1" ScaleY="1" />
+        </Border.RenderTransform>
+
+        <Grid Margin="5">
+            <!-- Static Thumbnail (always fast, unlocked) -->
+            <Image x:Name="ThumbImage"
+                   Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   SnapsToDevicePixels="True" />
+
+            <!-- Animated GIF overlay (activated on hover or AlwaysPlay) -->
+            <Image x:Name="AnimatedImage"
+                   Stretch="Uniform"
+                   Visibility="Collapsed"
+                   gif:AnimationBehavior.RepeatBehavior="Forever"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   SnapsToDevicePixels="True" />
+
+            <!-- GIF Badge (top-left) -->
+            <Border x:Name="GifBadge"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Background="#D907C160"
+                    CornerRadius="5"
+                    Padding="4,1"
+                    Visibility="Collapsed">
+                <TextBlock Text="GIF"
+                           FontSize="9"
+                           FontWeight="Bold"
+                           Foreground="White" />
+            </Border>
+
+            <!-- Favorite Button (top-right) -->
+            <Button x:Name="FavoriteBtn"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Width="22"
+                    Height="22"
+                    Padding="0"
+                    BorderThickness="0"
+                    Background="#AA14171D"
+                    Foreground="#FFD166"
+                    FontSize="12"
+                    Cursor="Hand"
+                    Opacity="0"
+                    Click="OnFavoriteButtonClick"
+                    ToolTip="收藏 / 取消收藏">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                CornerRadius="11"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+                <TextBlock x:Name="FavoriteIcon" Text="☆" Margin="0,-1,0,0" />
+            </Button>
+
+            <!-- Drag hint pill on hover (bottom) -->
+            <Border x:Name="DragHintOverlay"
+                    VerticalAlignment="Bottom"
+                    HorizontalAlignment="Stretch"
+                    Background="#CC14171D"
+                    CornerRadius="6"
+                    Padding="3,2"
+                    Opacity="0"
+                    IsHitTestVisible="False">
+                <TextBlock x:Name="CaptionText"
+                           Text="按住拖进QQ"
+                           FontSize="9.5"
+                           Foreground="#DCE6F5"
+                           TextTrimming="CharacterEllipsis"
+                           HorizontalAlignment="Center" />
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

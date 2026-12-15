@@ -1,0 +1,153 @@
+<Window x:Class="WQStickerBridge.Views.StickerCaptureOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Cursor="Cross"
+        KeyDown="OnOverlayKeyDown">
+    <Grid x:Name="RootGrid">
+        <!-- Frozen crisp screen background -->
+        <Image x:Name="ScreenBackground" Stretch="Fill" />
+
+        <!-- Semi-transparent dim veil with cutout around selection -->
+        <Path x:Name="DimOverlay" Fill="#7A0A0E14" IsHitTestVisible="False" />
+
+        <!-- Interactive Canvas for selection box and floating toolbar -->
+        <Canvas x:Name="OverlayCanvas"
+                Background="Transparent"
+                MouseLeftButtonDown="OnCanvasMouseDown"
+                MouseMove="OnCanvasMouseMove"
+                MouseLeftButtonUp="OnCanvasMouseUp"
+                MouseRightButtonDown="OnCanvasRightClick">
+
+            <!-- Top Instruction Pill -->
+            <Border x:Name="TopHint"
+                    Canvas.Top="18"
+                    Background="#E6141821"
+                    BorderBrush="#2E3748"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="14,8"
+                    IsHitTestVisible="False">
+                <TextBlock Text="🎯 悬停自动识别微信表情边界，单击选中或拖拽框选 · 右键/Esc 取消"
+                           FontSize="12.5"
+                           Foreground="#EAF2FF" />
+            </Border>
+
+            <!-- Selection Highlight Box -->
+            <Border x:Name="SelectionBorder"
+                    BorderThickness="2"
+                    CornerRadius="4"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#07C160" Offset="0" />
+                        <GradientStop Color="#12B7F5" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+            </Border>
+
+            <!-- Size Tag -->
+            <Border x:Name="SizeBadge"
+                    Background="#DD141821"
+                    CornerRadius="5"
+                    Padding="6,2"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <TextBlock x:Name="SizeBadgeText" FontSize="11" Foreground="#7FE8B0" />
+            </Border>
+
+            <!-- Action Toolbar (appears after selecting a region) -->
+            <Border x:Name="ActionToolbar"
+                    Background="#F0161B24"
+                    BorderBrush="#323C4E"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="6"
+                    Visibility="Collapsed">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.55" Color="Black" />
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="✓ 抓静图 (PNG)"
+                            Padding="11,6"
+                            Margin="0,0,6,0"
+                            Background="#07C160"
+                            Foreground="White"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            Click="OnCaptureStaticClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button Content="● 录动图 (GIF)"
+                            Padding="11,6"
+                            Margin="0,0,6,0"
+                            Background="#12B7F5"
+                            Foreground="White"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            Click="OnRecordGifClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button Content="重选"
+                            Padding="9,6"
+                            Margin="0,0,4,0"
+                            Background="#252C38"
+                            Foreground="#D6DFEE"
+                            FontSize="12"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            Click="OnReselectClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button Content="✕"
+                            Padding="8,6"
+                            Background="#2E2226"
+                            Foreground="#FF8A8A"
+                            FontSize="12"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            Click="OnCancelClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>

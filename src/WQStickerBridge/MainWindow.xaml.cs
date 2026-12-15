@@ -1,0 +1,1023 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Microsoft.Win32;
+using WQStickerBridge.Controls;
+using WQStickerBridge.Helpers;
+using WQStickerBridge.Models;
+using WQStickerBridge.Services;
+using WQStickerBridge.Views;
+
+namespace WQStickerBridge;
+
+public partial class MainWindow : Window
+{
+    private const int HotkeyIdToggle = 0x5157; // Alt+Q
+    private const int HotkeyIdGrab = 0x5357;   // Alt+S
+    private const uint VkQ = 0x51;
+    private const uint VkS = 0x53;
+
+    private readonly SettingsService _settingsService;
+    private readonly StickerLibraryService _libraryService;
+    private readonly WeChatFolderSyncService _folderSyncService;
+    private readonly ClipboardCaptureService _clipboardService;
+    private readonly QQWindowTrackerService _qqTracker;
+    private readonly TrayIconService _trayService;
+    private readonly WeChatEnvironmentInfo _weChatEnv;
+    private bool _isCapturingOverlay;
+
+    private readonly List<StickerItem> _allStickers = new();
+    private HwndSource? _hwndSource;
+    private bool _isExiting;
+    private double _normalWidth = 390;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        Icon = IconGenerator.CreateWindowIcon();
+
+        _settingsService = new SettingsService();
+        _libraryService = new StickerLibraryService();
+        _folderSyncService = new WeChatFolderSyncService(_libraryService);
+        _clipboardService = new ClipboardCaptureService(_libraryService, _settingsService);
+        _qqTracker = new QQWindowTrackerService(Dispatcher);
+        _weChatEnv = WeChatPathDetector.Detect();
+        _trayService = new TrayIconService(
+            _settingsService.Current.AutoCaptureClipboard,
+            _settingsService.Current.DockTarget);
+
+        WireEvents();
+        ApplySettingsToWindow();
+        LoadInitialStickers();
+        SetupWeChatInfoBanner();
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += OnWindowLoaded;
+        Closing += OnWindowClosing;
+    }
+
+    private void WireEvents()
+    {
+        _clipboardService.StickerCaptured += (item, isNew) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                UpsertStickerInMemory(item, bringToFront: true);
+                RefreshGrid();
+            });
+        };
+
+        _clipboardService.StatusMessage += msg =>
+        {
+            Dispatcher.Invoke(() => SetStatus(msg));
+        };
+
+        _folderSyncService.StickerSynced += item =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                UpsertStickerInMemory(item, bringToFront: true);
+                RefreshGrid();
+                SetStatus($"已同步微信新表情 ({item.Format}) — 可直接拖入 QQ");
+            });
+        };
+
+        _qqTracker.TargetBoundsChanged += (target, hwnd, rect) => SnapToTargetRect(target, hwnd, rect);
+        _qqTracker.TargetNotFoundOrHidden += target =>
+        {
+            if (_settingsService.Current.DockTarget == target)
+                UpdateDockVisual(waiting: true);
+        };
+
+        _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);
+        _trayService.GrabStickerRequested += () => Dispatcher.Invoke(() => _ = LaunchScreenCaptureAsync());
+        _trayService.DockToWeChatRequested += () => Dispatcher.Invoke(() => ToggleDockTarget(DockTarget.WeChat));
+        _trayService.DockToQQRequested += () => Dispatcher.Invoke(() => ToggleDockTarget(DockTarget.QQ));
+        _trayService.ToggleCaptureRequested += () => Dispatcher.Invoke(ToggleCapture);
+        _trayService.OpenFolderRequested += () => Dispatcher.Invoke(OpenLibraryFolder);
+        _trayService.ExitRequested += () => Dispatcher.Invoke(ExitApplication);
+    }
+
+    private void ApplySettingsToWindow()
+    {
+        var s = _settingsService.Current;
+        Topmost = s.TopMost;
+        Opacity = Math.Clamp(s.WindowOpacity, 0.65, 1.0);
+        _normalWidth = Math.Max(310, s.WindowWidth);
+
+        if (s.CompactMode)
+        {
+            Width = 236;
+            Height = Math.Max(420, s.WindowHeight);
+        }
+        else
+        {
+            Width = _normalWidth;
+            Height = Math.Max(420, s.WindowHeight);
+        }
+
+        if (!double.IsNaN(s.WindowLeft) && !double.IsNaN(s.WindowTop))
+        {
+            // Ensure restored window is still visible on screen
+            double vLeft = SystemParameters.VirtualScreenLeft;
+            double vTop = SystemParameters.VirtualScreenTop;
+            double vRight = vLeft + SystemParameters.VirtualScreenWidth;
+            double vBottom = vTop + SystemParameters.VirtualScreenHeight;
+
+            if (s.WindowLeft >= vLeft - 50 && s.WindowLeft <= vRight - 80 &&
+                s.WindowTop >= vTop - 20 && s.WindowTop <= vBottom - 80)
+            {
+                Left = s.WindowLeft;
+                Top = s.WindowTop;
+            }
+        }
+
+        ApplyCompactLayout(s.CompactMode);
+        UpdatePinVisual();
+        UpdateDockVisual(waiting: false);
+    }
+
+    private void SetupWeChatInfoBanner()
+    {
+        if (_settingsService.Current.DismissedWeChat4Banner || _settingsService.Current.CompactMode)
+        {
+            InfoBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (_weChatEnv.HasWeChat4 && !_weChatEnv.HasWeChat3)
+        {
+            InfoBannerText.Text =
+                "微信 4.0 提示：按 Alt+S（或点上方「🎯 抓表情」）框选微信里的表情，录动图后可自动修复为无缝单循环 GIF 并拖进 QQ！";
+            InfoBanner.Visibility = Visibility.Visible;
+        }
+        else if (_weChatEnv.HasWeChat3)
+        {
+            InfoBannerText.Text = _weChatEnv.Summary;
+            InfoBanner.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        NativeMethods.EnableWindows11RoundedCorners(hwnd);
+
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(WndProc);
+
+        // Listen for clipboard updates globally
+        NativeMethods.AddClipboardFormatListener(hwnd);
+
+        // Register Alt+Q (show/hide) and Alt+S (grab sticker) global hotkeys
+        NativeMethods.RegisterHotKey(hwnd, HotkeyIdToggle, NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, VkQ);
+        NativeMethods.RegisterHotKey(hwnd, HotkeyIdGrab, NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, VkS);
+    }
+
+    private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_settingsService.Current.DockTarget != DockTarget.None)
+        {
+            bool found = _qqTracker.Start(_settingsService.Current.DockTarget);
+            UpdateDockVisual(waiting: !found);
+        }
+
+        await StartWeChatSyncAsync();
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == NativeMethods.WM_CLIPBOARDUPDATE)
+        {
+            _clipboardService.OnClipboardUpdateMessage();
+        }
+        else if (msg == NativeMethods.WM_HOTKEY && wParam.ToInt32() == HotkeyIdToggle)
+        {
+            ToggleWindowVisibility();
+            handled = true;
+        }
+        else if (msg == NativeMethods.WM_HOTKEY && wParam.ToInt32() == HotkeyIdGrab)
+        {
+            _ = LaunchScreenCaptureAsync();
+            handled = true;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private void LoadInitialStickers()
+    {
+        _allStickers.Clear();
+        _allStickers.AddRange(_libraryService.LoadAll());
+        RefreshGrid();
+    }
+
+    private List<string> GetAllSyncFolders()
+    {
+        return _weChatEnv.WeChat3EmotionFolders
+            .Concat(_settingsService.Current.WatchedFolders)
+            .Where(Directory.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private async Task StartWeChatSyncAsync()
+    {
+        var folders = GetAllSyncFolders();
+        _folderSyncService.StartWatching(folders);
+
+        if (folders.Count == 0)
+            return;
+
+        SetStatus("正在扫描同步微信/自定义表情文件夹...");
+        var (added, _, encrypted) = await _folderSyncService.SyncFoldersOnceAsync(folders);
+
+        if (added > 0)
+        {
+            SetStatus($"同步完成：新增 {added} 个表情，可直接拖入 QQ 聊天框");
+        }
+        else if (encrypted > 0 && _allStickers.Count == 0)
+        {
+            SetStatus($"跳过 {encrypted} 个加密缓存文件 — 可直接在微信右键「复制」表情秒入库");
+        }
+        else
+        {
+            SetStatus("就绪 · 按住表情拖入 QQ 聊天框即可发送");
+        }
+    }
+
+    private void UpsertStickerInMemory(StickerItem item, bool bringToFront)
+    {
+        int idx = _allStickers.FindIndex(x => x.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            _allStickers.RemoveAt(idx);
+        }
+
+        if (bringToFront)
+            _allStickers.Insert(0, item);
+        else
+            _allStickers.Add(item);
+    }
+
+    private void RefreshGrid()
+    {
+        IEnumerable<StickerItem> query = _allStickers;
+
+        string keyword = SearchBox.Text.Trim();
+        if (!string.IsNullOrEmpty(keyword))
+        {
+            query = query.Where(x =>
+                x.DisplayName.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                x.Tags.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                x.Format.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (TabGif.IsChecked == true)
+        {
+            query = query.Where(x => x.IsAnimated);
+        }
+        else if (TabFav.IsChecked == true)
+        {
+            query = query.Where(x => x.IsFavorite);
+        }
+        else if (TabRecent.IsChecked == true)
+        {
+            query = query
+                .Where(x => x.UseCount > 0)
+                .OrderByDescending(x => x.LastUsedAt);
+        }
+        else
+        {
+            query = query
+                .OrderByDescending(x => x.IsFavorite)
+                .ThenByDescending(x => x.AddedAt);
+        }
+
+        var items = query.ToList();
+        bool alwaysPlay = _settingsService.Current.GifPlayback == GifPlaybackMode.AlwaysPlay;
+        double tileSize = _settingsService.Current.CompactMode
+            ? Math.Min(88, _settingsService.Current.TileSize)
+            : _settingsService.Current.TileSize;
+
+        StickerWrapPanel.Children.Clear();
+        foreach (var item in items)
+        {
+            var tile = new StickerTileControl
+            {
+                Sticker = item,
+                AlwaysPlayGif = alwaysPlay,
+                TileSize = tileSize
+            };
+
+            tile.StickerDragged += OnTileDragged;
+            tile.OpenViewerRequested += OnTileOpenViewer;
+            tile.QuickCopyRequested += OnTileQuickCopy;
+            tile.FavoriteToggleRequested += OnTileFavoriteToggle;
+            tile.EditRequested += OnTileEdit;
+            tile.OpenLocationRequested += OnTileOpenLocation;
+            tile.DeleteRequested += OnTileDelete;
+
+            StickerWrapPanel.Children.Add(tile);
+        }
+
+        EmptyStatePanel.Visibility = _allStickers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        CountText.Text = items.Count == _allStickers.Count
+            ? $"{_allStickers.Count} 个表情 · Alt+Q"
+            : $"{items.Count}/{_allStickers.Count} 个表情";
+    }
+
+    private void OnTileDragged(StickerItem item)
+    {
+        _libraryService.RecordUse(item);
+        SetStatus($"已拖出 {item.Format} 表情「{item.DisplayName}」");
+    }
+
+    private void OnTileOpenViewer(StickerItem item)
+    {
+        try
+        {
+            if (File.Exists(item.FilePath))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = item.FilePath,
+                    UseShellExecute = true
+                });
+                SetStatus($"已调用默认图片查看器打开「{item.DisplayName}」");
+            }
+        }
+        catch
+        {
+            SetStatus("无法打开默认图片查看器，请检查系统默认应用关联");
+        }
+    }
+
+    private async void OnTileQuickCopy(StickerItem item)
+    {
+        _libraryService.RecordUse(item);
+        _clipboardService.CopyStickerForQQ(item);
+
+        if (_settingsService.Current.AutoPasteOnDoubleClick)
+        {
+            var qq = NativeMethods.FindMainQQWindow();
+            if (qq != null)
+            {
+                NativeMethods.SetForegroundWindow(qq.Value.Handle);
+                await Task.Delay(130);
+                NativeMethods.SendCtrlV();
+                SetStatus($"已将 {item.Format} 表情自动粘贴到 QQ 聊天框");
+            }
+        }
+    }
+
+    private void OnTileFavoriteToggle(StickerItem item)
+    {
+        _libraryService.ToggleFavorite(item);
+        RefreshGrid();
+        SetStatus(item.IsFavorite ? $"已收藏「{item.DisplayName}」" : $"已取消收藏「{item.DisplayName}」");
+    }
+
+    private void OnTileEdit(StickerItem item)
+    {
+        var dlg = new EditStickerDialog(item.DisplayName, item.Tags) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _libraryService.UpdateMetadata(item, dlg.StickerName, dlg.StickerTags);
+            RefreshGrid();
+            SetStatus($"已更新表情「{item.DisplayName}」");
+        }
+    }
+
+    private void OnTileOpenLocation(StickerItem item)
+    {
+        try
+        {
+            if (File.Exists(item.FilePath))
+                Process.Start("explorer.exe", $"/select,\"{item.FilePath}\"");
+        }
+        catch { }
+    }
+
+    private void OnTileDelete(StickerItem item)
+    {
+        _libraryService.Delete(item);
+        _allStickers.RemoveAll(x => x.Id == item.Id);
+        RefreshGrid();
+        SetStatus($"已删除表情「{item.DisplayName}」");
+    }
+
+    // --- Drag-In from WeChat / Explorer / Browser ---
+
+    private void OnWindowDragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        if (DragDropService.CanAcceptDrop(e.Data))
+        {
+            e.Effects = System.Windows.DragDropEffects.Copy;
+            DropOverlay.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            e.Effects = System.Windows.DragDropEffects.None;
+            DropOverlay.Visibility = Visibility.Collapsed;
+        }
+        e.Handled = true;
+    }
+
+    private void OnWindowDragLeave(object sender, System.Windows.DragEventArgs e)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private async void OnWindowDrop(object sender, System.Windows.DragEventArgs e)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+        if (!DragDropService.CanAcceptDrop(e.Data))
+            return;
+
+        e.Handled = true;
+        SetStatus("正在解析并转换拖入的表情...");
+
+        var imported = await _clipboardService.ExtractAndImportAsync(e.Data, StickerSource.DragDropImport);
+        if (imported.Count == 0)
+        {
+            SetStatus("未识别到可用图片（微信 4.0 加密缓存文件请先在微信内右键「复制」表情）");
+            return;
+        }
+
+        int newCount = 0;
+        foreach (var res in imported)
+        {
+            if (res.Item != null)
+            {
+                UpsertStickerInMemory(res.Item, bringToFront: true);
+                if (res.IsNew) newCount++;
+            }
+        }
+
+        RefreshGrid();
+        var latest = imported[^1].Item!;
+        SetStatus(newCount > 0
+            ? $"已入库 {newCount} 个表情（最新: {latest.Format}），可直接拖进 QQ 聊天框！"
+            : $"表情「{latest.DisplayName}」已在库中并置顶，可直接拖进 QQ！");
+    }
+
+    // --- Window & Toolbar Actions ---
+
+    private void OnTitleBarMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Left)
+        {
+            if (e.ClickCount == 2)
+            {
+                OnToggleCompactClick(sender, e);
+            }
+            else
+            {
+                double startLeft = Left;
+                double startTop = Top;
+                DragMove();
+
+                // If user deliberately dragged the panel away while docked, detach auto-follow cleanly
+                if (_settingsService.Current.DockTarget != DockTarget.None &&
+                    (Math.Abs(Left - startLeft) > 25 || Math.Abs(Top - startTop) > 25))
+                {
+                    string prevName = _settingsService.Current.DockTarget == DockTarget.WeChat ? "微信" : "QQ";
+                    SetDockTarget(DockTarget.None, $"已手动移动面板，自动解除吸附 {prevName}");
+                }
+            }
+        }
+    }
+
+    private void OnDockToWeChatClick(object sender, RoutedEventArgs e)
+    {
+        ToggleDockTarget(DockTarget.WeChat);
+    }
+
+    private void OnDockToQQClick(object sender, RoutedEventArgs e)
+    {
+        ToggleDockTarget(DockTarget.QQ);
+    }
+
+    private void ToggleDockTarget(DockTarget requested)
+    {
+        // Clicking the already-active target turns docking OFF;
+        // clicking the other target switches cleanly (strictly mutually exclusive).
+        DockTarget next = _settingsService.Current.DockTarget == requested
+            ? DockTarget.None
+            : requested;
+        SetDockTarget(next);
+    }
+
+    private void SetDockTarget(DockTarget target, string? customStatus = null)
+    {
+        _settingsService.Current.DockTarget = target;
+        _settingsService.Save();
+        _trayService.UpdateDockState(target);
+
+        if (target == DockTarget.None)
+        {
+            _qqTracker.Stop();
+            UpdateDockVisual(waiting: false);
+            SetStatus(customStatus ?? "已关闭窗口吸附跟随");
+            return;
+        }
+
+        string appName = target == DockTarget.WeChat ? "微信" : "QQ";
+        bool found = _qqTracker.Start(target);
+        UpdateDockVisual(waiting: !found);
+
+        SetStatus(customStatus ?? (found
+            ? $"已开启吸附 {appName}：窗口将实时跟随 {appName} 拖动与缩放！"
+            : $"已开启吸附 {appName}（等待检测到 {appName} 窗口后自动吸附）"));
+    }
+
+    private void UpdateDockVisual(bool waiting)
+    {
+        bool compact = _settingsService.Current.CompactMode;
+        DockTarget active = _settingsService.Current.DockTarget;
+
+        // WeChat Dock Button
+        bool wxOn = active == DockTarget.WeChat;
+        if (wxOn)
+        {
+            DockWeChatBtn.Background = new SolidColorBrush(waiting
+                ? System.Windows.Media.Color.FromRgb(46, 38, 22)
+                : System.Windows.Media.Color.FromRgb(18, 52, 36));
+            DockWeChatBtn.BorderBrush = new SolidColorBrush(waiting
+                ? System.Windows.Media.Color.FromRgb(118, 92, 38)
+                : System.Windows.Media.Color.FromRgb(22, 146, 84));
+            DockWeChatLabel.Text = compact ? "微✓" : (waiting ? "等微信" : "已附微信");
+            DockWeChatLabel.Foreground = new SolidColorBrush(waiting
+                ? System.Windows.Media.Color.FromRgb(255, 214, 130)
+                : System.Windows.Media.Color.FromRgb(150, 248, 196));
+        }
+        else
+        {
+            DockWeChatBtn.Background = System.Windows.Media.Brushes.Transparent;
+            DockWeChatBtn.BorderBrush = System.Windows.Media.Brushes.Transparent;
+            DockWeChatLabel.Text = compact ? "微" : "吸附微信";
+            DockWeChatLabel.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 211, 148));
+        }
+
+        // QQ Dock Button
+        bool qqOn = active == DockTarget.QQ;
+        if (qqOn)
+        {
+            DockQQBtn.Background = new SolidColorBrush(waiting
+                ? System.Windows.Media.Color.FromRgb(46, 38, 22)
+                : System.Windows.Media.Color.FromRgb(20, 48, 66));
+            DockQQBtn.BorderBrush = new SolidColorBrush(waiting
+                ? System.Windows.Media.Color.FromRgb(118, 92, 38)
+                : System.Windows.Media.Color.FromRgb(26, 128, 178));
+            DockQQLabel.Text = compact ? "Q✓" : (waiting ? "等QQ" : "已附QQ");
+            DockQQLabel.Foreground = new SolidColorBrush(waiting
+                ? System.Windows.Media.Color.FromRgb(255, 214, 130)
+                : System.Windows.Media.Color.FromRgb(118, 222, 255));
+        }
+        else
+        {
+            DockQQBtn.Background = System.Windows.Media.Brushes.Transparent;
+            DockQQBtn.BorderBrush = System.Windows.Media.Brushes.Transparent;
+            DockQQLabel.Text = compact ? "Q" : "吸附QQ";
+            DockQQLabel.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
+        }
+    }
+
+    private void SnapToTargetRect(DockTarget target, IntPtr targetHwnd, NativeMethods.RECT targetRect)
+    {
+        if (_isCapturingOverlay || _settingsService.Current.DockTarget != target)
+            return;
+
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget == null)
+            return;
+
+        var transform = source.CompositionTarget.TransformFromDevice;
+        var tgtTopLeft = transform.Transform(new System.Windows.Point(targetRect.Left, targetRect.Top));
+        var tgtBottomRight = transform.Transform(new System.Windows.Point(targetRect.Right, targetRect.Bottom));
+
+        var screenWork = System.Windows.Forms.Screen.FromHandle(targetHwnd).WorkingArea;
+        var monTopLeft = transform.Transform(new System.Windows.Point(screenWork.Left, screenWork.Top));
+        var monBottomRight = transform.Transform(new System.Windows.Point(screenWork.Right, screenWork.Bottom));
+
+        double tgtLeft = tgtTopLeft.X;
+        double tgtTop = tgtTopLeft.Y;
+        double tgtRight = tgtBottomRight.X;
+        double tgtHeight = tgtBottomRight.Y - tgtTopLeft.Y;
+
+        double gap = 4;
+        double targetLeft = (tgtRight + gap + Width <= monBottomRight.X)
+            ? tgtRight + gap
+            : Math.Max(monTopLeft.X, tgtLeft - Width - gap);
+
+        double targetTop = Math.Clamp(tgtTop, monTopLeft.Y, Math.Max(monTopLeft.Y, monBottomRight.Y - MinHeight));
+        double maxHeight = Math.Max(MinHeight, monBottomRight.Y - targetTop);
+        double targetHeight = Math.Clamp(tgtHeight, MinHeight, maxHeight);
+
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+
+        Left = targetLeft;
+        Top = targetTop;
+        Height = targetHeight;
+
+        UpdateDockVisual(waiting: false);
+    }
+
+    private void OnTogglePinClick(object sender, RoutedEventArgs e)
+    {
+        _settingsService.Current.TopMost = !_settingsService.Current.TopMost;
+        Topmost = _settingsService.Current.TopMost;
+        _settingsService.Save();
+        UpdatePinVisual();
+        SetStatus(Topmost ? "窗口已置顶" : "已取消窗口置顶");
+    }
+
+    private void UpdatePinVisual()
+    {
+        PinBtn.Foreground = Topmost
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(18, 183, 245))
+            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(130, 142, 162));
+        PinBtn.ToolTip = Topmost ? "取消窗口置顶" : "窗口置顶";
+    }
+
+    private void OnToggleCompactClick(object sender, RoutedEventArgs e)
+    {
+        bool enteringCompact = !_settingsService.Current.CompactMode;
+        if (enteringCompact)
+        {
+            _normalWidth = Math.Max(340, Width);
+            _settingsService.Current.WindowWidth = _normalWidth;
+            Width = 236;
+        }
+        else
+        {
+            Width = Math.Max(340, _normalWidth);
+        }
+
+        _settingsService.Current.CompactMode = enteringCompact;
+        _settingsService.Save();
+        ApplyCompactLayout(enteringCompact);
+        RefreshGrid();
+    }
+
+    private void ApplyCompactLayout(bool compact)
+    {
+        SearchToolbar.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        FilterBar.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        UpdateDockVisual(waiting: _settingsService.Current.DockTarget != DockTarget.None && !_qqTracker.IsAttached);
+        if (compact)
+        {
+            InfoBanner.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            SetupWeChatInfoBanner();
+        }
+    }
+
+    private void ToggleCapture()
+    {
+        _settingsService.Current.AutoCaptureClipboard = !_settingsService.Current.AutoCaptureClipboard;
+        _settingsService.Save();
+        _trayService.UpdateCaptureState(_settingsService.Current.AutoCaptureClipboard);
+        SetStatus(_settingsService.Current.AutoCaptureClipboard
+            ? "已开启剪贴板自动捕获"
+            : "已暂停剪贴板自动捕获");
+    }
+
+    private async void OnGrabStickerClick(object sender, RoutedEventArgs e)
+    {
+        await LaunchScreenCaptureAsync();
+    }
+
+    private async Task LaunchScreenCaptureAsync()
+    {
+        if (_isCapturingOverlay) return;
+        _isCapturingOverlay = true;
+
+        bool wasVisible = IsVisible;
+        double prevOpacity = Opacity;
+        try
+        {
+            // Temporarily hide our own window so it never covers WeChat during selection or GIF recording
+            Opacity = 0;
+            await Task.Delay(90);
+
+            var overlay = new StickerCaptureOverlayWindow();
+            overlay.ShowDialog();
+
+            if (overlay.SelectedAction == CaptureOverlayAction.StaticPng && overlay.CapturedStaticPngBytes != null)
+            {
+                var res = await _libraryService.ImportBytesAsync(
+                    overlay.CapturedStaticPngBytes,
+                    StickerSource.DragDropImport,
+                    $"微信表情_{DateTime.Now:HHmmss}");
+
+                if (res.Success && res.Item != null)
+                {
+                    UpsertStickerInMemory(res.Item, bringToFront: true);
+                    RefreshGrid();
+                    _clipboardService.CopyStickerForQQ(res.Item, silent: true);
+                    SetStatus("已抓取静图表情并复制 — 可直接拖进 QQ 或按 Ctrl+V 粘贴");
+                }
+            }
+            else if (overlay.SelectedAction == CaptureOverlayAction.RecordGif && !overlay.SelectedPhysicalRect.IsEmpty)
+            {
+                // Allow DWM to flush the closed overlay frame completely before frame 0 capture
+                await Task.Delay(150);
+                await RecordGifFromRectAsync(overlay.SelectedPhysicalRect);
+            }
+        }
+        finally
+        {
+            Opacity = prevOpacity;
+            if (wasVisible && !IsVisible) Show();
+            _isCapturingOverlay = false;
+        }
+    }
+
+    private async Task RecordGifFromRectAsync(System.Drawing.Rectangle physicalRect)
+    {
+        using var cts = new CancellationTokenSource();
+        var hud = new GifRecordingHudWindow();
+        hud.StopRequested += () => cts.Cancel();
+
+        // Position HUD below or above the recording rectangle so it never blocks the sticker itself
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget != null)
+        {
+            var topLeft = source.CompositionTarget.TransformFromDevice.Transform(
+                new System.Windows.Point(physicalRect.Left, physicalRect.Top));
+            var bottomRight = source.CompositionTarget.TransformFromDevice.Transform(
+                new System.Windows.Point(physicalRect.Right, physicalRect.Bottom));
+
+            hud.Left = Math.Max(12, topLeft.X);
+            hud.Top = (bottomRight.Y + 56 < SystemParameters.WorkArea.Bottom)
+                ? bottomRight.Y + 10
+                : Math.Max(12, topLeft.Y - 56);
+        }
+
+        hud.Show();
+        SetStatus("正在录制微信动图，建议录满 1.5~2 个循环后点击停止（最长 6.5 秒）...");
+
+        var rawFrames = await Task.Run(() => ScreenGifRecorder.RecordRawFramesAsync(
+            physicalRect,
+            cts.Token,
+            maxDurationMs: 6500,
+            onProgress: (frames, secs) =>
+            {
+                Dispatcher.BeginInvoke(() => hud.UpdateProgress(frames, secs));
+            }));
+
+        try { hud.Close(); } catch { }
+
+        if (rawFrames.Count == 0)
+        {
+            SetStatus("未录制到画面，请重试");
+            return;
+        }
+
+        try
+        {
+            // Automatically detect the best seamless single animation loop!
+            SetStatus("正在智能分析并修复最佳无缝循环...");
+            var detection = await Task.Run(() => GifLoopDetector.DetectBestLoop(rawFrames));
+
+            var editor = new GifLoopEditorWindow(rawFrames, detection);
+            if (editor.ShowDialog() != true || editor.ExportedBytes == null || editor.ExportedBytes.Length == 0)
+            {
+                SetStatus("已取消保存动图");
+                return;
+            }
+
+            var res = await _libraryService.ImportBytesAsync(
+                editor.ExportedBytes,
+                StickerSource.DragDropImport,
+                editor.ExportedIsAnimated ? $"微信动图_{DateTime.Now:HHmmss}" : $"微信表情_{DateTime.Now:HHmmss}");
+
+            if (res.Success && res.Item != null)
+            {
+                UpsertStickerInMemory(res.Item, bringToFront: true);
+                RefreshGrid();
+                _clipboardService.CopyStickerForQQ(res.Item, silent: true);
+                SetStatus(editor.ExportedIsAnimated
+                    ? $"已保存无缝循环动图 GIF（{editor.ExportedFrameCount}帧）并复制 — 可直接拖进 QQ！"
+                    : "已存为高清 PNG 静图并复制 — 可直接拖进 QQ！");
+            }
+        }
+        finally
+        {
+            foreach (var f in rawFrames)
+                f.Dispose();
+        }
+    }
+
+    private void OnSearchTextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        bool hasText = !string.IsNullOrEmpty(SearchBox.Text);
+        SearchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+        ClearSearchBtn.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+        RefreshGrid();
+    }
+
+    private void OnClearSearchClick(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+    }
+
+    private void OnFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded)
+            RefreshGrid();
+    }
+
+    private async void OnQuickImportClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择表情包图片文件（支持 GIF / PNG / JPG / WebP / 微信无后缀表情）",
+            Multiselect = true,
+            Filter = "表情图片|*.gif;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.dat|所有文件|*.*"
+        };
+
+        if (dlg.ShowDialog() != true || dlg.FileNames.Length == 0)
+            return;
+
+        int added = 0;
+        foreach (var file in dlg.FileNames)
+        {
+            var res = await _libraryService.ImportFileAsync(file, StickerSource.FolderImport);
+            if (res.Success && res.Item != null)
+            {
+                UpsertStickerInMemory(res.Item, bringToFront: true);
+                if (res.IsNew) added++;
+            }
+        }
+
+        RefreshGrid();
+        SetStatus(added > 0 ? $"成功导入 {added} 个表情，可直接拖进 QQ 聊天框" : "选中的表情已在库中或无法解码");
+    }
+
+    private async void OnImportFolderClick(object sender, RoutedEventArgs e)
+    {
+        var folder = FolderPicker.PickFolder("选择包含表情包的文件夹（如微信 CustomEmotion 或本地动图文件夹）");
+        if (string.IsNullOrWhiteSpace(folder))
+            return;
+
+        SetStatus("正在扫描导入文件夹...");
+        var (added, _, encrypted) = await _libraryService.ImportFolderAsync(
+            folder,
+            StickerSource.FolderImport,
+            item => Dispatcher.Invoke(() => UpsertStickerInMemory(item, bringToFront: true)));
+
+        RefreshGrid();
+        SetStatus(added > 0
+            ? $"从文件夹导入 {added} 个表情" + (encrypted > 0 ? $"（跳过 {encrypted} 个加密文件）" : "")
+            : (encrypted > 0 ? $"目录中 {encrypted} 个文件已加密，请在微信内右键「复制」表情捕获" : "未在文件夹中找到可导入的图片"));
+    }
+
+    private async void OnSyncNowClick(object sender, RoutedEventArgs e)
+    {
+        await StartWeChatSyncAsync();
+    }
+
+    private async void OnOpenSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SettingsWindow(_settingsService.Current, _weChatEnv) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _settingsService.Save();
+            Opacity = Math.Clamp(_settingsService.Current.WindowOpacity, 0.65, 1.0);
+            _trayService.UpdateCaptureState(_settingsService.Current.AutoCaptureClipboard);
+            RefreshGrid();
+
+            if (dlg.RescanRequested)
+            {
+                await StartWeChatSyncAsync();
+            }
+            else
+            {
+                _folderSyncService.StartWatching(GetAllSyncFolders());
+                SetStatus("设置已保存");
+            }
+        }
+    }
+
+    private void OnDismissBannerClick(object sender, RoutedEventArgs e)
+    {
+        _settingsService.Current.DismissedWeChat4Banner = true;
+        _settingsService.Save();
+        InfoBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnMinimizeClick(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState.Minimized;
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e)
+    {
+        if (_settingsService.Current.MinimizeToTrayOnClose)
+        {
+            Hide();
+            _trayService.ShowBalloon("WQ表情桥仍在后台运行", "在微信复制表情会自动捕获；按 Alt+Q 随时呼出面板");
+        }
+        else
+        {
+            ExitApplication();
+        }
+    }
+
+    private void ToggleWindowVisibility()
+    {
+        if (IsVisible && WindowState != WindowState.Minimized)
+        {
+            Hide();
+        }
+        else
+        {
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
+        }
+    }
+
+    private void OpenLibraryFolder()
+    {
+        try
+        {
+            Process.Start("explorer.exe", _libraryService.StickersDirectory);
+        }
+        catch { }
+    }
+
+    private void SetStatus(string message)
+    {
+        StatusText.Text = message;
+    }
+
+    private void SaveWindowBounds()
+    {
+        if (WindowState == WindowState.Normal)
+        {
+            _settingsService.Current.WindowLeft = Left;
+            _settingsService.Current.WindowTop = Top;
+            if (!_settingsService.Current.CompactMode)
+                _settingsService.Current.WindowWidth = Width;
+            _settingsService.Current.WindowHeight = Height;
+            _settingsService.Save();
+        }
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        SaveWindowBounds();
+
+        if (!_isExiting && _settingsService.Current.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+
+        CleanupResources();
+    }
+
+    private void ExitApplication()
+    {
+        _isExiting = true;
+        SaveWindowBounds();
+        CleanupResources();
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    private void CleanupResources()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                NativeMethods.RemoveClipboardFormatListener(hwnd);
+                NativeMethods.UnregisterHotKey(hwnd, HotkeyIdToggle);
+                NativeMethods.UnregisterHotKey(hwnd, HotkeyIdGrab);
+            }
+            _hwndSource?.RemoveHook(WndProc);
+            _qqTracker.Dispose();
+            _folderSyncService.Dispose();
+            _trayService.Dispose();
+        }
+        catch { }
+    }
+}

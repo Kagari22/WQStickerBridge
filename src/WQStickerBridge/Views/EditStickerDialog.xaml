@@ -1,0 +1,67 @@
+<Window x:Class="WQStickerBridge.Views.EditStickerDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="编辑表情信息"
+        Width="360"
+        Height="230"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        WindowStyle="ToolWindow"
+        Background="#15181F"
+        Foreground="#E8ECF4">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="表情名称" FontSize="12" Foreground="#9AA4B5" Margin="0,0,0,5" />
+        <TextBox x:Name="NameBox"
+                 Grid.Row="1"
+                 Height="32"
+                 Padding="8,5"
+                 Background="#1F242E"
+                 Foreground="#FFFFFF"
+                 BorderBrush="#323A49"
+                 CaretBrush="#12B7F5"
+                 VerticalContentAlignment="Center"
+                 Margin="0,0,0,12" />
+
+        <TextBlock Grid.Row="2" Text="搜索标签（空格或逗号分隔，如：猫 搞笑 无语）" FontSize="12" Foreground="#9AA4B5" Margin="0,0,0,5" />
+        <TextBox x:Name="TagsBox"
+                 Grid.Row="3"
+                 Height="32"
+                 Padding="8,5"
+                 Background="#1F242E"
+                 Foreground="#FFFFFF"
+                 BorderBrush="#323A49"
+                 CaretBrush="#12B7F5"
+                 VerticalContentAlignment="Center" />
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="取消"
+                    Width="76"
+                    Height="30"
+                    Margin="0,0,8,0"
+                    Background="#252B36"
+                    Foreground="#D0D7E2"
+                    BorderThickness="0"
+                    Cursor="Hand"
+                    Click="OnCancelClick" />
+            <Button Content="保存"
+                    Width="84"
+                    Height="30"
+                    Background="#07C160"
+                    Foreground="White"
+                    FontWeight="SemiBold"
+                    BorderThickness="0"
+                    Cursor="Hand"
+                    IsDefault="True"
+                    Click="OnSaveClick" />
+        </StackPanel>
+    </Grid>
+</Window>

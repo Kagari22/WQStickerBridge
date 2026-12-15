@@ -1,0 +1,12 @@
+# .NET build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+*.log
+
+# Keep dist/WQStickerBridge.exe tracked as requested
+!dist/
+!dist/WQStickerBridge.exe

@@ -1,0 +1,385 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using WQStickerBridge.Models;
+
+namespace WQStickerBridge.Services;
+
+public sealed class ImportResult
+{
+    public StickerItem? Item { get; init; }
+    public bool IsNew { get; init; }
+    public bool Success => Item != null;
+}
+
+public sealed class StickerLibraryService
+{
+    private readonly string _rootDir;
+    private readonly string _stickersDir;
+    private readonly string _thumbsDir;
+    private readonly string _indexPath;
+    private readonly SemaphoreSlim _lock = new(1, 1);
+    private readonly Dictionary<string, StickerItem> _itemsById = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true
+    };
+
+    public string RootDirectory => _rootDir;
+    public string StickersDirectory => _stickersDir;
+
+    public StickerLibraryService()
+    {
+        _rootDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "WQStickerBridge");
+        _stickersDir = Path.Combine(_rootDir, "stickers");
+        _thumbsDir = Path.Combine(_rootDir, "thumbs");
+        _indexPath = Path.Combine(_rootDir, "library.json");
+
+        Directory.CreateDirectory(_stickersDir);
+        Directory.CreateDirectory(_thumbsDir);
+    }
+
+    public List<StickerItem> LoadAll()
+    {
+        _lock.Wait();
+        try
+        {
+            _itemsById.Clear();
+            if (File.Exists(_indexPath))
+            {
+                try
+                {
+                    var json = File.ReadAllText(_indexPath);
+                    var list = JsonSerializer.Deserialize<List<StickerItem>>(json, JsonOptions);
+                    if (list != null)
+                    {
+                        foreach (var item in list)
+                        {
+                            if (!string.IsNullOrWhiteSpace(item.Id) && File.Exists(item.FilePath))
+                            {
+                                _itemsById[item.Id] = item;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Corrupted index fallback: rebuild from stickers directory
+                }
+            }
+
+            return _itemsById.Values
+                .OrderByDescending(x => x.AddedAt)
+                .ToList();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<ImportResult> ImportFileAsync(string filePath, StickerSource source, string? preferredName = null)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return new ImportResult();
+
+            // Ignore tiny WeChat "_t" thumbnail duplicates if full version exists
+            string fileName = Path.GetFileName(filePath);
+            if (fileName.EndsWith("_t", StringComparison.OrdinalIgnoreCase))
+            {
+                string fullCandidate = filePath[..^2];
+                if (File.Exists(fullCandidate))
+                    return new ImportResult();
+            }
+
+            var info = new FileInfo(filePath);
+            if (info.Length < 64 || info.Length > 25 * 1024 * 1024)
+                return new ImportResult();
+
+            byte[] bytes = await ReadFileWithRetryAsync(filePath);
+            if (bytes.Length == 0)
+                return new ImportResult();
+
+            string name = preferredName ?? Path.GetFileNameWithoutExtension(filePath);
+            if (string.IsNullOrWhiteSpace(name) || name.Length >= 32)
+            {
+                name = $"表情_{DateTime.Now:MMdd_HHmmss}";
+            }
+
+            return await ImportBytesAsync(bytes, source, name, filePath);
+        }
+        catch
+        {
+            return new ImportResult();
+        }
+    }
+
+    public async Task<ImportResult> ImportBytesAsync(
+        byte[] rawBytes,
+        StickerSource source,
+        string? displayName = null,
+        string? originalPath = null)
+    {
+        var converted = await Task.Run(() => StickerConverter.ConvertForQQ(rawBytes));
+        if (converted == null)
+            return new ImportResult();
+
+        await _lock.WaitAsync();
+        try
+        {
+            if (_itemsById.TryGetValue(converted.Id, out var existing))
+            {
+                // Make sure files still exist
+                if (!File.Exists(existing.FilePath))
+                {
+                    await File.WriteAllBytesAsync(existing.FilePath, converted.QQReadyBytes);
+                }
+                if (!File.Exists(existing.ThumbnailPath))
+                {
+                    await File.WriteAllBytesAsync(existing.ThumbnailPath, converted.ThumbnailPngBytes);
+                }
+
+                // Bump timestamp on fresh capture/drop so user sees it right away
+                if (source == StickerSource.ClipboardCapture || source == StickerSource.DragDropImport)
+                {
+                    existing.AddedAt = DateTime.Now;
+                    SaveIndexUnsafe();
+                }
+
+                return new ImportResult { Item = existing, IsNew = false };
+            }
+
+            string targetFile = Path.Combine(_stickersDir, converted.Id + converted.Extension);
+            string thumbFile = Path.Combine(_thumbsDir, converted.Id + ".png");
+
+            await File.WriteAllBytesAsync(targetFile, converted.QQReadyBytes);
+            await File.WriteAllBytesAsync(thumbFile, converted.ThumbnailPngBytes);
+
+            string cleanName = string.IsNullOrWhiteSpace(displayName)
+                ? $"表情_{DateTime.Now:MMdd_HHmmss}"
+                : displayName.Trim();
+
+            var item = new StickerItem
+            {
+                Id = converted.Id,
+                FilePath = targetFile,
+                ThumbnailPath = thumbFile,
+                OriginalPath = originalPath ?? string.Empty,
+                DisplayName = cleanName,
+                Format = converted.FormatLabel,
+                IsAnimated = converted.IsAnimated,
+                Width = converted.Width,
+                Height = converted.Height,
+                FileSize = converted.QQReadyBytes.Length,
+                Source = source,
+                AddedAt = DateTime.Now,
+                LastUsedAt = DateTime.MinValue
+            };
+
+            _itemsById[item.Id] = item;
+            SaveIndexUnsafe();
+
+            return new ImportResult { Item = item, IsNew = true };
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<(int Added, int Skipped, int EncryptedSkipped)> ImportFolderAsync(
+        string folderPath,
+        StickerSource source,
+        Action<StickerItem>? onNewSticker = null,
+        CancellationToken ct = default)
+    {
+        int added = 0, skipped = 0, encrypted = 0;
+        if (!Directory.Exists(folderPath))
+            return (0, 0, 0);
+
+        var files = await Task.Run(() =>
+        {
+            try
+            {
+                return Directory.EnumerateFiles(folderPath, "*", SearchOption.AllDirectories)
+                    .Take(5000)
+                    .ToList();
+            }
+            catch
+            {
+                return new List<string>();
+            }
+        }, ct);
+
+        foreach (var file in files)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            // Quick extension skip for obvious non-image files
+            string ext = Path.GetExtension(file).ToLowerInvariant();
+            if (ext is ".db" or ".db-wal" or ".db-shm" or ".ini" or ".json" or ".xml" or ".txt" or ".log" or ".mp4" or ".silk" or ".amr" or ".exe" or ".dll")
+                continue;
+
+            try
+            {
+                // Peek first 12 bytes to quickly distinguish encrypted WeChat files
+                byte[] head = new byte[12];
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.Length < 64 || fs.Length > 25 * 1024 * 1024)
+                        continue;
+                    int read = fs.Read(head, 0, head.Length);
+                    if (read < 12) continue;
+                }
+
+                var rawFmt = ImageFormatDetector.DetectRaw(head);
+                if (rawFmt == DetectedImageFormat.EncryptedWeChat)
+                {
+                    encrypted++;
+                    continue;
+                }
+
+                var res = await ImportFileAsync(file, source);
+                if (res.Success)
+                {
+                    if (res.IsNew)
+                    {
+                        added++;
+                        onNewSticker?.Invoke(res.Item!);
+                    }
+                    else
+                    {
+                        skipped++;
+                    }
+                }
+                else if (ext == "" || ext == ".dat")
+                {
+                    encrypted++;
+                }
+            }
+            catch
+            {
+                // Skip locked or unreadable files gracefully
+            }
+        }
+
+        return (added, skipped, encrypted);
+    }
+
+    public void ToggleFavorite(StickerItem item)
+    {
+        _lock.Wait();
+        try
+        {
+            item.IsFavorite = !item.IsFavorite;
+            SaveIndexUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void RecordUse(StickerItem item)
+    {
+        _lock.Wait();
+        try
+        {
+            item.UseCount++;
+            item.LastUsedAt = DateTime.Now;
+            SaveIndexUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void UpdateMetadata(StickerItem item, string newName, string newTags)
+    {
+        _lock.Wait();
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(newName))
+                item.DisplayName = newName.Trim();
+            item.Tags = newTags?.Trim() ?? string.Empty;
+            SaveIndexUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void Delete(StickerItem item)
+    {
+        _lock.Wait();
+        try
+        {
+            _itemsById.Remove(item.Id);
+            SaveIndexUnsafe();
+            TryDeleteFile(item.FilePath);
+            TryDeleteFile(item.ThumbnailPath);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private void SaveIndexUnsafe()
+    {
+        try
+        {
+            string tmp = _indexPath + ".tmp";
+            var json = JsonSerializer.Serialize(_itemsById.Values.ToList(), JsonOptions);
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, _indexPath, overwrite: true);
+        }
+        catch
+        {
+            // Ignore transient IO failures
+        }
+    }
+
+    private static async Task<byte[]> ReadFileWithRetryAsync(string path)
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var ms = new MemoryStream();
+                await fs.CopyToAsync(ms);
+                return ms.ToArray();
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                await Task.Delay(120);
+            }
+        }
+        return Array.Empty<byte>();
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+            // File may be briefly held by explorer/QQ
+        }
+    }
+}
