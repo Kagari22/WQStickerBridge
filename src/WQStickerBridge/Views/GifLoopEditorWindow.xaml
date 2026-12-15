@@ -2,12 +2,12 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="动图循环修复与裁剪 - WQ表情桥"
-        Width="600"
-        Height="595"
+        Width="630"
+        Height="660"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanResize"
-        MinWidth="520"
-        MinHeight="540"
+        MinWidth="540"
+        MinHeight="590"
         Topmost="True"
         Background="#13161C"
         Foreground="#E8ECF4">
@@ -47,6 +47,7 @@
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" /> <!-- Auto-detect status banner -->
+            <RowDefinition Height="Auto" /> <!-- Multi-candidate loop selector -->
             <RowDefinition Height="*" />    <!-- Live Loop Preview -->
             <RowDefinition Height="Auto" /> <!-- Filmstrip Timeline -->
             <RowDefinition Height="Auto" /> <!-- Start/End Frame Sliders + Speed -->
@@ -83,8 +84,31 @@
             </Grid>
         </Border>
 
+        <!-- 1.5 Multi-Candidate Loop Selector Bar -->
+        <Border x:Name="CandidatesBar"
+                Grid.Row="1"
+                Background="#161B23"
+                BorderBrush="#252D3B"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="8,7"
+                Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="算法推荐的候选循环（点击切换对比预览，也可下方手动微调）："
+                           FontSize="11"
+                           Foreground="#8FA0B8"
+                           Margin="2,0,0,6" />
+                <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="CandidateChipsPanel"
+                                Orientation="Horizontal"
+                                Margin="0,0,0,3" />
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+
         <!-- 2. Live Seamless Loop Preview -->
-        <Border Grid.Row="1"
+        <Border Grid.Row="2"
                 Background="#0E1117"
                 BorderBrush="#252C38"
                 BorderThickness="1"
@@ -143,7 +167,7 @@
         </Border>
 
         <!-- 3. Visual Filmstrip Timeline -->
-        <Border Grid.Row="2"
+        <Border Grid.Row="3"
                 Background="#181C24"
                 BorderBrush="#272E3B"
                 BorderThickness="1"
@@ -213,7 +237,7 @@
         </Border>
 
         <!-- 4. Precision Start/End Frame Sliders + Speed -->
-        <Border Grid.Row="3"
+        <Border Grid.Row="4"
                 Background="#181C24"
                 BorderBrush="#272E3B"
                 BorderThickness="1"
@@ -278,7 +302,7 @@
         </Border>
 
         <!-- 5. Bottom Confirm Row -->
-        <Grid Grid.Row="4">
+        <Grid Grid.Row="5">
             <TextBlock x:Name="EncodingHintText"
                        Text="提示：确认后会直接生成无缝循环 GIF 并复制到 QQ 剪贴板"
                        FontSize="11.5"

@@ -18,6 +18,7 @@ public partial class GifLoopEditorWindow : Window
     private readonly List<BitmapImage> _wpfFrames = new();
     private readonly List<BitmapImage> _thumbFrames = new();
     private readonly List<Border> _filmstripBorders = new();
+    private readonly List<(LoopCandidate Candidate, Border ChipBorder)> _candidateChips = new();
     private readonly LoopDetectionResult _autoDetection;
     private readonly DispatcherTimer _playTimer;
 
@@ -70,6 +71,7 @@ public partial class GifLoopEditorWindow : Window
         _playTimer.Tick += OnPlayTick;
 
         BuildFilmstrip();
+        BuildCandidateChips();
         TotalFramesHint.Text = $"共 {_frames.Count} 帧";
         ApplyDetectionBanner(autoDetection);
 
@@ -98,6 +100,95 @@ public partial class GifLoopEditorWindow : Window
         DetectionText.Foreground = new SolidColorBrush(res.FoundCleanLoop
             ? System.Windows.Media.Color.FromRgb(184, 243, 212)
             : System.Windows.Media.Color.FromRgb(255, 214, 153));
+    }
+
+    private void BuildCandidateChips()
+    {
+        CandidateChipsPanel.Children.Clear();
+        _candidateChips.Clear();
+
+        var cands = _autoDetection.Candidates;
+        if (cands == null || cands.Count == 0)
+        {
+            CandidatesBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        CandidatesBar.Visibility = Visibility.Visible;
+
+        foreach (var cand in cands)
+        {
+            string tag = cand.Strategy switch
+            {
+                "Periodic" => "周期无缝",
+                "FromStart" => "从第1帧起",
+                "ActionLead" => "动作前置",
+                "AltPhase" => "备选相位",
+                "CompleteAction" => "完整动作",
+                _ => "全长"
+            };
+            string title = cand.Rank == 1 ? $"★ 推荐 · {tag}" : $"方案 {cand.Rank} · {tag}";
+            string sub = $"{cand.StartIndex + 1}→{cand.EndIndex + 1}帧 ({cand.DurationSec:F2}s) · 衔接{cand.SeamMatchPercent:F0}% · 动作{cand.ActionCoveragePercent:F0}%";
+
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = cand.Rank == 1
+                    ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(138, 244, 188))
+                    : new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 232, 248))
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = sub,
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(145, 162, 188)),
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+
+            var chip = new Border
+            {
+                Child = sp,
+                Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(28, 34, 44)),
+                BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(45, 55, 72)),
+                BorderThickness = new Thickness(1.3),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 7, 0),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = cand.Description
+            };
+
+            var captured = cand;
+            chip.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                SetRange(captured.StartIndex, captured.EndIndex);
+                _currentPlayIndex = captured.StartIndex;
+                ScrollFrameIntoView(captured.StartIndex);
+                RenderCurrentFrame(false);
+                if (!_isPlaying) StartPlayback();
+            };
+
+            _candidateChips.Add((cand, chip));
+            CandidateChipsPanel.Children.Add(chip);
+        }
+    }
+
+    private void UpdateCandidateChipHighlights()
+    {
+        foreach (var (cand, chip) in _candidateChips)
+        {
+            bool active = cand.StartIndex == _startIndex && cand.EndIndex == _endIndex;
+            chip.Background = new SolidColorBrush(active
+                ? System.Windows.Media.Color.FromRgb(20, 52, 46)
+                : System.Windows.Media.Color.FromRgb(28, 34, 44));
+            chip.BorderBrush = new SolidColorBrush(active
+                ? System.Windows.Media.Color.FromRgb(7, 193, 96)
+                : System.Windows.Media.Color.FromRgb(45, 55, 72));
+        }
     }
 
     private void BuildFilmstrip()
@@ -184,6 +275,7 @@ public partial class GifLoopEditorWindow : Window
             _currentPlayIndex = _startIndex;
 
         UpdateFilmstripVisuals();
+        UpdateCandidateChipHighlights();
         RenderCurrentFrame(justWrapped: false);
     }
 

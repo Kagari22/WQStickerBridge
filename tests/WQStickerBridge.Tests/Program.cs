@@ -172,5 +172,369 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     foreach (var sf in syntheticFrames) sf.Dispose();
 }
 
+// 10. Adversarial Case A: Continuous snow noise + sparse localized breath puff (2.2 cycles, period=52)
+{
+    var rng = new Random(42);
+    var snowFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    const int trueP = 52;
+    const int totalN = 115;
+    for (int f = 0; f < totalN; f++)
+    {
+        int phase = f % trueP;
+        var bmp = new System.Drawing.Bitmap(128, 128);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            // Static snowy scene + standing yellow character
+            g.Clear(System.Drawing.Color.FromArgb(115, 125, 138));
+            g.FillEllipse(System.Drawing.Brushes.Goldenrod, 48, 38, 42, 74);
+            // Continuous falling snow noise every frame
+            for (int s = 0; s < 35; s++)
+            {
+                int sx = (rng.Next(0, 128) + f * 2) % 128;
+                int sy = (rng.Next(0, 128) + f * 3) % 128;
+                g.FillRectangle(System.Drawing.Brushes.White, sx, sy, 2, 2);
+            }
+            // Localized white breath puff ONLY on phases 30..44!
+            if (phase >= 30 && phase <= 44)
+            {
+                double t = 1.0 - Math.Abs(phase - 37) / 8.0; // triangle rise & fall
+                int alpha = Math.Clamp((int)(t * 235), 20, 235);
+                int r = 6 + (int)(t * 14);
+                using var breathBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(alpha, 250, 252, 255));
+                g.FillEllipse(breathBrush, 30 - r / 2, 42 - r / 2, r * 2, r + 6);
+            }
+        }
+        snowFrames.Add(new CapturedGifFrame
+        {
+            Bitmap = bmp,
+            DelayMs = 60,
+            PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp)
+        });
+    }
+
+    var res = GifLoopDetector.DetectBestLoop(snowFrames);
+    int len = res.EndIndex - res.StartIndex + 1;
+    Console.WriteLine("  [Snow+Breath 2.2 cycles candidates]:");
+    foreach (var c in res.Candidates) Console.WriteLine($"    #{c.Rank} {c.Description} (score={c.CompositeScore})");
+    Assert(Math.Abs(len - trueP) <= 2 && res.Candidates[0].ActionCoveragePercent >= 85.0 && res.Candidates.Count >= 2,
+        $"Snow+Breath 2.2 cycles -> detects full period ~{trueP} (got len={len}, [{res.StartIndex}..{res.EndIndex}], cov={res.Candidates[0].ActionCoveragePercent}%)");
+
+    foreach (var sf in snowFrames) sf.Dispose();
+}
+
+// 11. Adversarial Case B: Only ~1.15 cycles recorded (breath occurs ONCE at frames 30..44 in 65 frames)
+{
+    var rng = new Random(99);
+    var singleCycleFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    for (int f = 0; f < 65; f++)
+    {
+        var bmp = new System.Drawing.Bitmap(128, 128);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.FromArgb(115, 125, 138));
+            g.FillEllipse(System.Drawing.Brushes.Goldenrod, 48, 38, 42, 74);
+            for (int s = 0; s < 35; s++)
+            {
+                int sx = (rng.Next(0, 128) + f * 2) % 128;
+                int sy = (rng.Next(0, 128) + f * 3) % 128;
+                g.FillRectangle(System.Drawing.Brushes.White, sx, sy, 2, 2);
+            }
+            if (f >= 30 && f <= 44)
+            {
+                double t = 1.0 - Math.Abs(f - 37) / 8.0;
+                int alpha = Math.Clamp((int)(t * 235), 20, 235);
+                int r = 6 + (int)(t * 14);
+                using var breathBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(alpha, 250, 252, 255));
+                g.FillEllipse(breathBrush, 30 - r / 2, 42 - r / 2, r * 2, r + 6);
+            }
+        }
+        singleCycleFrames.Add(new CapturedGifFrame
+        {
+            Bitmap = bmp,
+            DelayMs = 60,
+            PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp)
+        });
+    }
+
+    var res = GifLoopDetector.DetectBestLoop(singleCycleFrames);
+    Console.WriteLine("  [Snow+Breath 1-cycle candidates]:");
+    foreach (var c in res.Candidates) Console.WriteLine($"    #{c.Rank} {c.Description} (score={c.CompositeScore})");
+    Assert(res.StartIndex <= 30 && res.EndIndex >= 44 && res.Candidates[0].ActionCoveragePercent >= 90.0,
+        $"Snow+Breath 1-cycle -> encloses full breath [30..44] (got [{res.StartIndex}..{res.EndIndex}], cov={res.Candidates[0].ActionCoveragePercent}%)");
+
+    foreach (var sf in singleCycleFrames) sf.Dispose();
+}
+
+// 12. Adversarial Case C: Ping-pong symmetrical motion (period=20, trap at half-period=10!)
+{
+    var ppFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    const int trueP = 20;
+    for (int f = 0; f < 50; f++)
+    {
+        int phase = f % trueP;
+        double x = 32 + 22 * Math.Sin(phase * 2.0 * Math.PI / trueP); // crosses x=32 at phase 0 and phase 10!
+        var bmp = new System.Drawing.Bitmap(64, 64);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.Black);
+            g.FillEllipse(System.Drawing.Brushes.Cyan, (float)(x - 8), 24, 16, 16);
+        }
+        ppFrames.Add(new CapturedGifFrame
+        {
+            Bitmap = bmp,
+            DelayMs = 60,
+            PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp)
+        });
+    }
+
+    var res = GifLoopDetector.DetectBestLoop(ppFrames);
+    int len = res.EndIndex - res.StartIndex + 1;
+    Console.WriteLine("  [Ping-Pong period=20 candidates]:");
+    foreach (var c in res.Candidates) Console.WriteLine($"    #{c.Rank} {c.Description} (score={c.CompositeScore})");
+    Assert(Math.Abs(len - trueP) <= 1,
+        $"Ping-Pong symmetrical motion -> full period {trueP}, not half-period 10 (got len={len}, [{res.StartIndex}..{res.EndIndex}])");
+
+    foreach (var pf in ppFrames) pf.Dispose();
+}
+
+// 13. Real-world diagnostic on user's actual 125-frame snowing sticker (if present locally)
+{
+    string realGif = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        @"WQStickerBridge\stickers\0b1579e52cfbc575c2f2f2d5.gif");
+    if (File.Exists(realGif))
+    {
+        using var col = new MagickImageCollection(realGif);
+        col.Coalesce();
+        var realFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+        foreach (var frame in col)
+        {
+            using var ms = new MemoryStream();
+            frame.Write(ms, MagickFormat.Png);
+            byte[] png = ms.ToArray();
+            using var bmpMs = new MemoryStream(png);
+            var bmp = new System.Drawing.Bitmap(bmpMs);
+            realFrames.Add(new CapturedGifFrame
+            {
+                Bitmap = bmp,
+                DelayMs = Math.Max(20, (int)frame.AnimationDelay * 10),
+                PngBytes = png
+            });
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var res = GifLoopDetector.DetectBestLoop(realFrames);
+        sw.Stop();
+        Console.WriteLine($"  [REAL 125-frame user GIF ({sw.ElapsedMilliseconds}ms) candidates]:");
+        foreach (var c in res.Candidates) Console.WriteLine($"    #{c.Rank} {c.Description} (score={c.CompositeScore})");
+        Assert(res.Candidates.Count >= 2 && res.Candidates[0].FrameCount >= 25,
+            $"Real user snow+breath GIF -> returns rich candidates & avoids tiny intro loop (top={res.Candidates[0].FrameCount} frames)");
+        bool has2xHarmonic = res.Candidates.Skip(1).Any(c => Math.Abs(c.FrameCount - res.Candidates[0].FrameCount * 2) <= 4);
+        bool hasLowJunk = res.Candidates[0].SeamMatchPercent >= 80 && res.Candidates.Skip(1).Any(c => c.SeamMatchPercent < 65.0);
+        Assert(!has2xHarmonic && !hasLowJunk,
+            $"Real user GIF candidate quality -> no 2x harmonic clutter & no broken <65% seams");
+        foreach (var rf in realFrames) rf.Dispose();
+    }
+}
+
+// 14. Multi-event cycle (Action A [10..18] -> pause -> Action B [32..42], 1.15 cycles = 55 frames)
+{
+    var multi1 = new System.Collections.Generic.List<CapturedGifFrame>();
+    for (int f = 0; f < 55; f++)
+    {
+        var bmp = new System.Drawing.Bitmap(96, 96);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.FromArgb(40, 45, 55));
+            g.FillEllipse(System.Drawing.Brushes.Gold, 30, 30, 36, 46);
+            // Action A: raise left hand (frames 10..18)
+            if (f >= 10 && f <= 18)
+                g.FillRectangle(System.Drawing.Brushes.OrangeRed, 8, 22, 20, 20);
+            // Action B: exhale white cloud on right (frames 32..42)
+            if (f >= 32 && f <= 42)
+                g.FillEllipse(System.Drawing.Brushes.White, 64, 18, 24, 22);
+        }
+        multi1.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var res = GifLoopDetector.DetectBestLoop(multi1);
+    Console.WriteLine("  [Multi-event 1.15-cycle candidates]:");
+    foreach (var c in res.Candidates) Console.WriteLine($"    #{c.Rank} {c.Description} (score={c.CompositeScore})");
+    Assert(res.StartIndex <= 10 && res.EndIndex >= 42,
+        $"Multi-event 1.15-cycle -> encloses BOTH Action A [10..18] and Action B [32..42] (got [{res.StartIndex}..{res.EndIndex}])");
+    foreach (var m in multi1) m.Dispose();
+}
+
+// 15. Multi-event 2.2 cycles (period=48, Action A at 8..16, Action B at 28..38)
+{
+    var multi2 = new System.Collections.Generic.List<CapturedGifFrame>();
+    const int p = 48;
+    for (int f = 0; f < 108; f++)
+    {
+        int ph = f % p;
+        var bmp = new System.Drawing.Bitmap(96, 96);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.FromArgb(40, 45, 55));
+            g.FillEllipse(System.Drawing.Brushes.Gold, 30, 30, 36, 46);
+            if (ph >= 8 && ph <= 16)
+                g.FillRectangle(System.Drawing.Brushes.OrangeRed, 8, 22, 20, 20);
+            if (ph >= 28 && ph <= 38)
+                g.FillEllipse(System.Drawing.Brushes.White, 64, 18, 24, 22);
+        }
+        multi2.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var res = GifLoopDetector.DetectBestLoop(multi2);
+    int len = res.EndIndex - res.StartIndex + 1;
+    Console.WriteLine("  [Multi-event 2.2-cycle period=48 candidates]:");
+    foreach (var c in res.Candidates) Console.WriteLine($"    #{c.Rank} {c.Description} (score={c.CompositeScore})");
+    Assert(Math.Abs(len - p) <= 1 && res.Candidates.Any(c => c.StartIndex == 0),
+        $"Multi-event 2.2-cycle -> exact period {p} & offers StartIndex==0 (got len={len}, top=[{res.StartIndex}..{res.EndIndex}])");
+    foreach (var m in multi2) m.Dispose();
+}
+
+// 16. Full-screen motion (>80% moving blocks: full-frame scrolling color bars, true period=24)
+{
+    var panFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    const int p = 24;
+    for (int f = 0; f < 56; f++)
+    {
+        int shift = (f % p) * 2; // 3 colors * 16px = 48px pattern -> 48 / 2 = exact period 24 frames!
+        var bmp = new System.Drawing.Bitmap(96, 96);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            for (int x = 0; x < 96; x += 16)
+            {
+                int pos = (x + shift) % 96;
+                var col = ((x / 16) % 3) switch
+                {
+                    0 => System.Drawing.Brushes.Crimson,
+                    1 => System.Drawing.Brushes.RoyalBlue,
+                    _ => System.Drawing.Brushes.Gold
+                };
+                g.FillRectangle(col, pos, 0, 16, 96);
+            }
+        }
+        panFrames.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var res = GifLoopDetector.DetectBestLoop(panFrames);
+    int len = res.EndIndex - res.StartIndex + 1;
+    Assert(Math.Abs(len - p) <= 1,
+        $"Full-screen scrolling motion (>80% blocks moving) -> exact period {p} (got len={len})");
+    foreach (var pf in panFrames) pf.Dispose();
+}
+
+// 17. Short/fast loop (period=4 in 10 frames) + Micro-blink (2-frame blink in 110 frames, period=50)
+{
+    var shortFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    for (int f = 0; f < 10; f++)
+    {
+        int ph = f % 4;
+        var bmp = new System.Drawing.Bitmap(64, 64);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.Navy);
+            g.FillRectangle(System.Drawing.Brushes.Yellow, 8 + ph * 12, 20, 14, 24);
+        }
+        shortFrames.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 80, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var shortRes = GifLoopDetector.DetectBestLoop(shortFrames);
+    Assert(shortRes.EndIndex - shortRes.StartIndex + 1 == 4,
+        $"Short fast loop (P=4, N=10) -> detects exact 4-frame loop (got {shortRes.EndIndex - shortRes.StartIndex + 1})");
+    foreach (var sf in shortFrames) sf.Dispose();
+
+    var blinkFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    for (int f = 0; f < 110; f++)
+    {
+        int ph = f % 50;
+        var bmp = new System.Drawing.Bitmap(96, 96);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.WhiteSmoke);
+            g.FillEllipse(System.Drawing.Brushes.PeachPuff, 20, 20, 56, 56);
+            // Tiny 2-frame eye blink at ph=20,21!
+            var eyeBrush = (ph == 20 || ph == 21) ? System.Drawing.Brushes.PeachPuff : System.Drawing.Brushes.Black;
+            g.FillEllipse(eyeBrush, 34, 40, 8, 8);
+            g.FillEllipse(eyeBrush, 54, 40, 8, 8);
+        }
+        blinkFrames.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var blinkRes = GifLoopDetector.DetectBestLoop(blinkFrames);
+    int bLen = blinkRes.EndIndex - blinkRes.StartIndex + 1;
+    Assert(Math.Abs(bLen - 50) <= 1,
+        $"2-frame micro-blink in 110 frames (P=50) -> non-static & exact period 50 (got len={bLen})");
+    foreach (var bf in blinkFrames) bf.Dispose();
+}
+
+// 18. Dropped frame in Cycle 2 (period=40, drop 1 frame at f=60 -> elastic lag tolerance)
+{
+    var dropFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    for (int f = 0; f < 90; f++)
+    {
+        if (f == 60) continue; // Simulate 1 dropped screen capture frame in Cycle 2!
+        int ph = f % 40;
+        var bmp = new System.Drawing.Bitmap(64, 64);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.Black);
+            double ang = ph * 2.0 * Math.PI / 40.0;
+            int cx = 32 + (int)(Math.Cos(ang) * 20);
+            int cy = 32 + (int)(Math.Sin(ang) * 20);
+            g.FillEllipse(System.Drawing.Brushes.Lime, cx - 7, cy - 7, 14, 14);
+        }
+        dropFrames.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var dropRes = GifLoopDetector.DetectBestLoop(dropFrames);
+    int dLen = dropRes.EndIndex - dropRes.StartIndex + 1;
+    Assert(Math.Abs(dLen - 40) <= 2,
+        $"Dropped frame in Cycle 2 (P=40) -> robust period detection (got len={dLen})");
+    foreach (var df in dropFrames) df.Dispose();
+}
+
+// 19. Transparent-background sticker test (verifies reused scratch bitmap never accumulates alpha ghost trails!)
+{
+    var alphaFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    const int p = 14;
+    for (int f = 0; f < 34; f++)
+    {
+        int ph = f % p;
+        var bmp = new System.Drawing.Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.Transparent);
+            int x = 6 + ph * 3;
+            g.FillEllipse(System.Drawing.Brushes.DeepPink, x, 20, 16, 16);
+        }
+        alphaFrames.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var alphaRes = GifLoopDetector.DetectBestLoop(alphaFrames);
+    int aLen = alphaRes.EndIndex - alphaRes.StartIndex + 1;
+    Assert(aLen == p && alphaRes.FoundCleanLoop,
+        $"Transparent-background moving sticker (P={p}) -> zero alpha ghosting, exact period {p} (got len={aLen})");
+    foreach (var af in alphaFrames) af.Dispose();
+}
+
+// 20. Double minor gesture before main climax (Blink1 [6..9] -> Blink2 [16..19] -> BigClimax [32..42], 1.15 cycles = 55f)
+{
+    var climaxFrames = new System.Collections.Generic.List<CapturedGifFrame>();
+    for (int f = 0; f < 55; f++)
+    {
+        var bmp = new System.Drawing.Bitmap(96, 96);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.FromArgb(35, 40, 50));
+            g.FillEllipse(System.Drawing.Brushes.Wheat, 24, 24, 48, 48);
+            // Two identical minor gestures (~0.4 salience) before big climax
+            if ((f >= 6 && f <= 9) || (f >= 16 && f <= 19))
+                g.FillRectangle(System.Drawing.Brushes.Crimson, 28, 36, 40, 16);
+            // Main climax (large bright effect)
+            if (f >= 32 && f <= 42)
+                g.FillEllipse(System.Drawing.Brushes.White, 16, 12, 64, 44);
+        }
+        climaxFrames.Add(new CapturedGifFrame { Bitmap = bmp, DelayMs = 60, PngBytes = ScreenCaptureHelper.BitmapToPngBytes(bmp) });
+    }
+    var cRes = GifLoopDetector.DetectBestLoop(climaxFrames);
+    Assert(cRes.StartIndex <= 9 && cRes.EndIndex >= 42,
+        $"Double minor blink before climax -> encloses climax [32..42] without cutting early (got [{cRes.StartIndex}..{cRes.EndIndex}])");
+    foreach (var cf in climaxFrames) cf.Dispose();
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
