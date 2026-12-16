@@ -26,6 +26,7 @@ internal sealed class QQWindowTrackerService : IDisposable
     private NativeMethods.RECT _lastReportedRect;
     private bool _hasLastRect;
     private bool _wasTargetVisible;
+    private DateTime _suppressRestoreUntilUtc = DateTime.MinValue;
 
     public DockTarget CurrentTarget => _currentTarget;
     public bool IsEnabled => _currentTarget != DockTarget.None;
@@ -59,6 +60,7 @@ internal sealed class QQWindowTrackerService : IDisposable
         _currentTarget = target;
         _hasLastRect = false;
         _wasTargetVisible = false;
+        _suppressRestoreUntilUtc = DateTime.MinValue;
         _watchdogTimer.Start();
         return TryAttachAndEmit(forceEmit: true, emitVisibilityTransition: false);
     }
@@ -115,6 +117,9 @@ internal sealed class QQWindowTrackerService : IDisposable
             }
 
             // Target is visible & not minimized
+            if (!_wasTargetVisible && DateTime.UtcNow < _suppressRestoreUntilUtc)
+                return; // Wait for OS minimize animation to settle
+
             bool justRestored = !_wasTargetVisible;
             NotifyVisibilityState(isVisible: true);
             EmitIfValidAndChanged(_trackedHwnd, rect, forceEmit: justRestored);
@@ -168,7 +173,10 @@ internal sealed class QQWindowTrackerService : IDisposable
     private static bool IsWindowUsableVisible(IntPtr hwnd, out NativeMethods.RECT rect)
     {
         rect = default;
-        if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd))
+        if (!NativeMethods.IsWindowVisible(hwnd) ||
+            NativeMethods.IsIconic(hwnd) ||
+            NativeMethods.IsWindowCloaked(hwnd) ||
+            NativeMethods.IsToolWindow(hwnd))
             return false;
 
         if (!NativeMethods.GetVisibleWindowRect(hwnd, out rect))
@@ -248,19 +256,31 @@ internal sealed class QQWindowTrackerService : IDisposable
             eventType == NativeMethods.EVENT_OBJECT_HIDE)
         {
             _hasLastRect = false;
+            _suppressRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(450);
             NotifyVisibilityState(isVisible: false);
             return;
         }
 
+        // CRITICAL: Never let transient LOCATIONCHANGE events during a minimize animation flip state back to visible!
+        if (eventType == NativeMethods.EVENT_OBJECT_LOCATIONCHANGE && !_wasTargetVisible)
+            return;
+
         if (!IsWindowUsableVisible(hwnd, out var rect))
             return;
 
-        bool justRestored = !_wasTargetVisible ||
-                            eventType == NativeMethods.EVENT_SYSTEM_MINIMIZEEND ||
-                            eventType == NativeMethods.EVENT_OBJECT_SHOW;
+        if (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZEEND ||
+            eventType == NativeMethods.EVENT_OBJECT_SHOW)
+        {
+            _suppressRestoreUntilUtc = DateTime.MinValue;
+            NotifyVisibilityState(isVisible: true);
+            EmitIfValidAndChanged(hwnd, rect, forceEmit: true);
+            return;
+        }
 
-        NotifyVisibilityState(isVisible: true);
-        EmitIfValidAndChanged(hwnd, rect, forceEmit: justRestored);
+        if (_wasTargetVisible)
+        {
+            EmitIfValidAndChanged(hwnd, rect, forceEmit: false);
+        }
     }
 
     private void NotifyVisibilityState(bool isVisible)

@@ -16,8 +16,12 @@ internal static class NativeMethods
     public const uint MOD_NOREPEAT = 0x4000;
 
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_CLOAKED = 14;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWCP_ROUND = 2;
+
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOOLWINDOW = 0x00000080;
 
     public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
@@ -33,6 +37,7 @@ internal static class NativeMethods
     public const int OBJID_WINDOW = 0;
 
     public const int SW_SHOWNOACTIVATE = 4;
+    public const int SW_MINIMIZE = 6;
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint SWP_NOSIZE = 0x0001;
@@ -154,8 +159,14 @@ internal static class NativeMethods
     [DllImport("dwmapi.dll", PreserveSig = true)]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
     [DllImport("dwmapi.dll", PreserveSig = true)]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
@@ -242,6 +253,30 @@ internal static class NativeMethods
     public static (IntPtr Handle, uint Pid, RECT Rect, string Title)? FindMainWeChatWindow() =>
         FindMainWindowByProcesses(new[] { "Weixin", "WeChat" });
 
+    public static bool IsWindowCloaked(IntPtr hWnd)
+    {
+        try
+        {
+            return DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool IsToolWindow(IntPtr hWnd)
+    {
+        try
+        {
+            return (GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static (IntPtr Handle, uint Pid, RECT Rect, string Title)? FindMainWindowByProcesses(string[] processNames)
     {
         (IntPtr Handle, uint Pid, RECT Rect, string Title)? best = null;
@@ -249,7 +284,7 @@ internal static class NativeMethods
 
         EnumWindows((hWnd, _) =>
         {
-            if (!IsWindowVisible(hWnd) || IsIconic(hWnd))
+            if (!IsWindowVisible(hWnd) || IsIconic(hWnd) || IsWindowCloaked(hWnd) || IsToolWindow(hWnd))
                 return true;
 
             GetWindowThreadProcessId(hWnd, out uint pid);

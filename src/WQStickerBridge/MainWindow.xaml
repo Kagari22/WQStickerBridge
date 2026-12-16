@@ -5,8 +5,8 @@
         Title="WQ表情桥 - 微信到QQ表情拖拽工具"
         Width="390"
         Height="640"
-        MinWidth="230"
-        MinHeight="340"
+        MinWidth="280"
+        MinHeight="360"
         WindowStyle="None"
         ResizeMode="CanResize"
         Background="#13161C"
@@ -27,133 +27,73 @@
     <Border BorderBrush="#262C37" BorderThickness="1" Background="#13161C">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="44" />   <!-- Title Bar -->
-                <RowDefinition Height="Auto" /> <!-- Capture + Search -->
+                <RowDefinition Height="40" />   <!-- Title Bar (always unclipped!) -->
+                <RowDefinition Height="Auto" /> <!-- Grab + Dock Strip -->
+                <RowDefinition Height="Auto" /> <!-- Search + Import -->
                 <RowDefinition Height="Auto" /> <!-- Filter Tabs -->
                 <RowDefinition Height="Auto" /> <!-- WeChat Info Banner -->
                 <RowDefinition Height="*" />    <!-- Sticker Grid -->
                 <RowDefinition Height="30" />   <!-- Bottom Status Bar -->
             </Grid.RowDefinitions>
 
-            <!-- 1. Custom Draggable Title Bar -->
+            <!-- 1. Pure Custom Draggable Title Bar (Window controls NEVER clip!) -->
             <Border Grid.Row="0"
                     Background="#181C24"
                     BorderBrush="#232834"
                     BorderThickness="0,0,0,1"
                     MouseLeftButtonDown="OnTitleBarMouseDown">
-                <Grid Margin="12,0,8,0">
+                <Grid Margin="10,0,6,0">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <!-- Brand Icon + Title -->
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
                         <Image Source="pack://application:,,,/Assets/app.png"
-                               Width="22"
-                               Height="22"
+                               Width="20"
+                               Height="20"
                                Margin="0,0,7,0"
                                RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="WQ表情桥"
-                                   FontSize="13.5"
+                                   FontSize="13"
                                    FontWeight="SemiBold"
                                    Foreground="#F0F4FA"
+                                   TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center" />
                     </StackPanel>
 
-                    <!-- Action Buttons -->
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="DockWeChatBtn"
-                                Height="26"
-                                Padding="6,0"
-                                Margin="0,0,3,0"
-                                Cursor="Hand"
-                                BorderThickness="1"
-                                BorderBrush="Transparent"
-                                Background="Transparent"
-                                ToolTip="开启/关闭随微信拖动自动吸附（与吸附QQ互斥）"
-                                Click="OnDockToWeChatClick">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd"
-                                            Background="{TemplateBinding Background}"
-                                            BorderBrush="{TemplateBinding BorderBrush}"
-                                            BorderThickness="{TemplateBinding BorderThickness}"
-                                            CornerRadius="7"
-                                            Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Opacity" Value="0.88" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse x:Name="DockWeChatDot" Width="6" Height="6" Fill="#07C160" Margin="0,0,4,0" VerticalAlignment="Center" />
-                                <TextBlock x:Name="DockWeChatLabel" Text="吸附微信" FontSize="11" Foreground="#60D394" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-
-                        <Button x:Name="DockQQBtn"
-                                Height="26"
-                                Padding="6,0"
-                                Margin="0,0,3,0"
-                                Cursor="Hand"
-                                BorderThickness="1"
-                                BorderBrush="Transparent"
-                                Background="Transparent"
-                                ToolTip="开启/关闭随QQ拖动自动吸附（与吸附微信互斥）"
-                                Click="OnDockToQQClick">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd"
-                                            Background="{TemplateBinding Background}"
-                                            BorderBrush="{TemplateBinding BorderBrush}"
-                                            BorderThickness="{TemplateBinding BorderThickness}"
-                                            CornerRadius="7"
-                                            Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Opacity" Value="0.88" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse x:Name="DockQQDot" Width="6" Height="6" Fill="#12B7F5" Margin="0,0,4,0" VerticalAlignment="Center" />
-                                <TextBlock x:Name="DockQQLabel" Text="吸附QQ" FontSize="11" Foreground="#38BDF8" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-
+                    <!-- Always-Visible Window Controls -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="PinBtn"
                                 Style="{StaticResource IconBtnStyle}"
+                                Width="26" Height="26"
                                 Content="📌"
                                 ToolTip="窗口置顶"
                                 Click="OnTogglePinClick" />
 
                         <Button x:Name="CompactBtn"
                                 Style="{StaticResource IconBtnStyle}"
+                                Width="26" Height="26"
                                 Content="▤"
                                 ToolTip="切换迷你侧边栏模式"
                                 Click="OnToggleCompactClick" />
 
                         <Button Style="{StaticResource IconBtnStyle}"
+                                Width="26" Height="26"
                                 Content="⚙"
                                 ToolTip="设置与文件夹管理"
                                 Click="OnOpenSettingsClick" />
 
                         <Button Style="{StaticResource IconBtnStyle}"
+                                Width="26" Height="26"
                                 Content="—"
                                 FontSize="11"
                                 ToolTip="最小化"
                                 Click="OnMinimizeClick" />
 
                         <Button Style="{StaticResource IconBtnStyle}"
+                                Width="26" Height="26"
                                 Content="✕"
                                 FontSize="12"
                                 ToolTip="隐藏到系统托盘 (Alt+Q 呼出)"
@@ -162,8 +102,8 @@
                 </Grid>
             </Border>
 
-            <!-- 2. Grab Button + Search Bar + Import -->
-            <Grid x:Name="SearchToolbar" Grid.Row="1" Margin="10,9,10,4">
+            <!-- 2. Dedicated Grab + WeChat/QQ Dock Bar (cleanly visible in both normal & compact mode) -->
+            <Grid x:Name="ActionDockBar" Grid.Row="1" Margin="10,8,10,4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -172,16 +112,15 @@
 
                 <!-- Primary Grab Sticker Button (Alt+S) -->
                 <Button x:Name="GrabStickerBtn"
-                        Height="30"
-                        Padding="11,0"
-                        Margin="0,0,7,0"
+                        Height="28"
+                        Padding="10,0"
                         Cursor="Hand"
                         BorderThickness="0"
                         Click="OnGrabStickerClick"
                         ToolTip="框选/点选抓取微信表情，支持静图和动图循环修复 (快捷键 Alt+S)">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="Bd" CornerRadius="7" Padding="{TemplateBinding Padding}">
                                 <Border.Background>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                                         <GradientStop Color="#07C160" Offset="0" />
@@ -197,11 +136,87 @@
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Button.Template>
-                    <TextBlock Text="🎯 抓表情 (Alt+S)" FontSize="11.5" FontWeight="SemiBold" Foreground="White" />
+                    <TextBlock Text="🎯 抓表情" FontSize="11.5" FontWeight="SemiBold" Foreground="White" />
                 </Button>
 
+                <!-- Mutually Exclusive WeChat / QQ Dock Controls -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="DockWeChatBtn"
+                            Height="28"
+                            Padding="8,0"
+                            Margin="0,0,5,0"
+                            Cursor="Hand"
+                            BorderThickness="1"
+                            BorderBrush="#26332D"
+                            Background="#19211E"
+                            ToolTip="开启/关闭随微信拖动及最小化自动同步（与吸附QQ互斥）"
+                            Click="OnDockToWeChatClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        CornerRadius="7"
+                                        Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Opacity" Value="0.88" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="DockWeChatDot" Width="6" Height="6" Fill="#07C160" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="DockWeChatLabel" Text="吸附微信" FontSize="11" Foreground="#60D394" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="DockQQBtn"
+                            Height="28"
+                            Padding="8,0"
+                            Cursor="Hand"
+                            BorderThickness="1"
+                            BorderBrush="#24313D"
+                            Background="#192028"
+                            ToolTip="开启/关闭随QQ拖动及最小化自动同步（与吸附微信互斥）"
+                            Click="OnDockToQQClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        CornerRadius="7"
+                                        Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Opacity" Value="0.88" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="DockQQDot" Width="6" Height="6" Fill="#12B7F5" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="DockQQLabel" Text="吸附QQ" FontSize="11" Foreground="#38BDF8" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- 3. Search Bar + Import -->
+            <Grid x:Name="SearchToolbar" Grid.Row="2" Margin="10,2,10,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
                 <!-- Search Input -->
-                <Border Grid.Column="1"
+                <Border Grid.Column="0"
                         Height="30"
                         Background="#1B2029"
                         BorderBrush="#2A313E"
@@ -218,7 +233,7 @@
                                  VerticalContentAlignment="Center"
                                  TextChanged="OnSearchTextChanged" />
                         <TextBlock x:Name="SearchPlaceholder"
-                                   Text="搜索名称 / 标签..."
+                                   Text="搜索表情名称 / 标签..."
                                    Foreground="#606C80"
                                    FontSize="11.5"
                                    Margin="10,0,0,0"
@@ -239,7 +254,7 @@
                 </Border>
 
                 <!-- Quick Import Button -->
-                <Button Grid.Column="2"
+                <Button Grid.Column="1"
                         Height="30"
                         Margin="7,0,0,0"
                         Padding="9,0"
@@ -271,18 +286,18 @@
                 </Button>
             </Grid>
 
-            <!-- 3. Filter Pills -->
-            <Grid x:Name="FilterBar" Grid.Row="2" Margin="10,2,10,6">
+            <!-- 4. Filter Pills -->
+            <Grid x:Name="FilterBar" Grid.Row="3" Margin="10,2,10,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="TabAll" Content="全部" GroupName="Filter" Style="{StaticResource FilterPillStyle}" IsChecked="True" Checked="OnFilterChanged" />
-                    <RadioButton x:Name="TabGif" Content="动图 GIF" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
-                    <RadioButton x:Name="TabFav" Content="收藏 ⭐" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
-                    <RadioButton x:Name="TabRecent" Content="常用" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabAll" Content="全部" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" IsChecked="True" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabGif" Content="动图" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabFav" Content="收藏" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabRecent" Content="常用" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
                 </StackPanel>
 
                 <Button x:Name="SyncNowBtn"
@@ -299,9 +314,9 @@
                 </Button>
             </Grid>
 
-            <!-- 4. Smart WeChat Environment Tip Banner -->
+            <!-- 5. Smart WeChat Environment Tip Banner -->
             <Border x:Name="InfoBanner"
-                    Grid.Row="3"
+                    Grid.Row="4"
                     Margin="10,0,10,6"
                     Padding="10,8"
                     Background="#18232E"
@@ -334,8 +349,8 @@
                 </Grid>
             </Border>
 
-            <!-- 5. Sticker Grid + Empty Onboarding + Drag-In Overlay -->
-            <Grid Grid.Row="4">
+            <!-- 6. Sticker Grid + Empty Onboarding + Drag-In Overlay -->
+            <Grid Grid.Row="5">
                 <ScrollViewer x:Name="GridScrollViewer"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
@@ -433,8 +448,8 @@
                 </Border>
             </Grid>
 
-            <!-- 6. Bottom Status Bar -->
-            <Border Grid.Row="5"
+            <!-- 7. Bottom Status Bar -->
+            <Border Grid.Row="6"
                     Background="#171B22"
                     BorderBrush="#232934"
                     BorderThickness="0,1,0,0">

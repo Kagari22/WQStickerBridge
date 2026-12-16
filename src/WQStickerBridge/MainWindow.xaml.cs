@@ -112,12 +112,12 @@ public partial class MainWindow : Window
 
         if (s.CompactMode)
         {
-            Width = 236;
+            Width = 280;
             Height = Math.Max(420, s.WindowHeight);
         }
         else
         {
-            Width = _normalWidth;
+            Width = Math.Max(310, _normalWidth);
             Height = Math.Max(420, s.WindowHeight);
         }
 
@@ -539,7 +539,6 @@ public partial class MainWindow : Window
 
     private void UpdateDockVisual(bool waiting)
     {
-        bool compact = _settingsService.Current.CompactMode;
         DockTarget active = _settingsService.Current.DockTarget;
 
         // WeChat Dock Button
@@ -552,16 +551,16 @@ public partial class MainWindow : Window
             DockWeChatBtn.BorderBrush = new SolidColorBrush(waiting
                 ? System.Windows.Media.Color.FromRgb(118, 92, 38)
                 : System.Windows.Media.Color.FromRgb(22, 146, 84));
-            DockWeChatLabel.Text = compact ? "微✓" : (waiting ? "等微信" : "已附微信");
+            DockWeChatLabel.Text = waiting ? "等微信" : "已附微信";
             DockWeChatLabel.Foreground = new SolidColorBrush(waiting
                 ? System.Windows.Media.Color.FromRgb(255, 214, 130)
                 : System.Windows.Media.Color.FromRgb(150, 248, 196));
         }
         else
         {
-            DockWeChatBtn.Background = System.Windows.Media.Brushes.Transparent;
-            DockWeChatBtn.BorderBrush = System.Windows.Media.Brushes.Transparent;
-            DockWeChatLabel.Text = compact ? "微" : "吸附微信";
+            DockWeChatBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(25, 33, 30));
+            DockWeChatBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(38, 51, 45));
+            DockWeChatLabel.Text = "吸附微信";
             DockWeChatLabel.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 211, 148));
         }
 
@@ -575,16 +574,16 @@ public partial class MainWindow : Window
             DockQQBtn.BorderBrush = new SolidColorBrush(waiting
                 ? System.Windows.Media.Color.FromRgb(118, 92, 38)
                 : System.Windows.Media.Color.FromRgb(26, 128, 178));
-            DockQQLabel.Text = compact ? "Q✓" : (waiting ? "等QQ" : "已附QQ");
+            DockQQLabel.Text = waiting ? "等QQ" : "已附QQ";
             DockQQLabel.Foreground = new SolidColorBrush(waiting
                 ? System.Windows.Media.Color.FromRgb(255, 214, 130)
                 : System.Windows.Media.Color.FromRgb(118, 222, 255));
         }
         else
         {
-            DockQQBtn.Background = System.Windows.Media.Brushes.Transparent;
-            DockQQBtn.BorderBrush = System.Windows.Media.Brushes.Transparent;
-            DockQQLabel.Text = compact ? "Q" : "吸附QQ";
+            DockQQBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(25, 32, 40));
+            DockQQBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(36, 49, 61));
+            DockQQLabel.Text = "吸附QQ";
             DockQQLabel.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
         }
     }
@@ -601,7 +600,7 @@ public partial class MainWindow : Window
             UpdateDockVisual(waiting: true);
             if (IsVisible && WindowState != WindowState.Minimized)
             {
-                WindowState = WindowState.Minimized;
+                MinimizeWindowSafely();
             }
             SetStatus($"吸附的 {appName} 已最小化/隐藏，表情桥同步最小化");
         }
@@ -710,7 +709,7 @@ public partial class MainWindow : Window
         {
             _normalWidth = Math.Max(340, Width);
             _settingsService.Current.WindowWidth = _normalWidth;
-            Width = 236;
+            Width = 280;
         }
         else
         {
@@ -975,7 +974,20 @@ public partial class MainWindow : Window
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e)
     {
-        WindowState = WindowState.Minimized;
+        MinimizeWindowSafely();
+    }
+
+    private void MinimizeWindowSafely()
+    {
+        var myHwnd = new WindowInteropHelper(this).Handle;
+        if (myHwnd != IntPtr.Zero)
+        {
+            NativeMethods.ShowWindow(myHwnd, NativeMethods.SW_MINIMIZE);
+        }
+        else
+        {
+            WindowState = WindowState.Minimized;
+        }
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e)
