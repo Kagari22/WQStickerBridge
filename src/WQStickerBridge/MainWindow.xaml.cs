@@ -92,11 +92,7 @@ public partial class MainWindow : Window
         };
 
         _qqTracker.TargetBoundsChanged += (target, hwnd, rect) => SnapToTargetRect(target, hwnd, rect);
-        _qqTracker.TargetNotFoundOrHidden += target =>
-        {
-            if (_settingsService.Current.DockTarget == target)
-                UpdateDockVisual(waiting: true);
-        };
+        _qqTracker.TargetVisibilityChanged += OnDockedTargetVisibilityChanged;
 
         _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);
         _trayService.GrabStickerRequested += () => Dispatcher.Invoke(() => _ = LaunchScreenCaptureAsync());
@@ -593,9 +589,68 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnDockedTargetVisibilityChanged(DockTarget target, bool isVisible)
+    {
+        if (_isCapturingOverlay || _settingsService.Current.DockTarget != target)
+            return;
+
+        string appName = target == DockTarget.WeChat ? "微信" : "QQ";
+
+        if (!isVisible)
+        {
+            UpdateDockVisual(waiting: true);
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                WindowState = WindowState.Minimized;
+            }
+            SetStatus($"吸附的 {appName} 已最小化/隐藏，表情桥同步最小化");
+        }
+        else
+        {
+            RestoreWithoutStealingFocus();
+            UpdateDockVisual(waiting: false);
+            SetStatus($"吸附的 {appName} 已打开，表情桥同步恢复跟随");
+        }
+    }
+
+    private void RestoreWithoutStealingFocus()
+    {
+        if (!IsVisible)
+        {
+            bool prevShowAct = ShowActivated;
+            ShowActivated = false;
+            Show();
+            ShowActivated = prevShowAct;
+        }
+
+        var myHwnd = new WindowInteropHelper(this).Handle;
+        if (myHwnd != IntPtr.Zero)
+        {
+            if (WindowState == WindowState.Minimized)
+            {
+                NativeMethods.ShowWindow(myHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            }
+
+            // Raise Z-order smoothly beside the restored app without stealing keyboard focus
+            IntPtr insertAfter = Topmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_TOP;
+            NativeMethods.SetWindowPos(
+                myHwnd,
+                insertAfter,
+                0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        }
+        else if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+    }
+
     private void SnapToTargetRect(DockTarget target, IntPtr targetHwnd, NativeMethods.RECT targetRect)
     {
         if (_isCapturingOverlay || _settingsService.Current.DockTarget != target)
+            return;
+
+        if (!IsVisible || WindowState == WindowState.Minimized)
             return;
 
         var source = PresentationSource.FromVisual(this);
@@ -623,9 +678,6 @@ public partial class MainWindow : Window
         double targetTop = Math.Clamp(tgtTop, monTopLeft.Y, Math.Max(monTopLeft.Y, monBottomRight.Y - MinHeight));
         double maxHeight = Math.Max(MinHeight, monBottomRight.Y - targetTop);
         double targetHeight = Math.Clamp(tgtHeight, MinHeight, maxHeight);
-
-        if (WindowState == WindowState.Minimized)
-            WindowState = WindowState.Normal;
 
         Left = targetLeft;
         Top = targetTop;

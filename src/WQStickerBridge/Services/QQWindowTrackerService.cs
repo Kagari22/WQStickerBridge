@@ -7,7 +7,7 @@ namespace WQStickerBridge.Services;
 
 /// <summary>
 /// Tracks the visible QQ / TIM or WeChat main window in real time using Win32 SetWinEventHook
-/// so WQStickerBridge smoothly follows whenever the user drags or resizes the docked app.
+/// so WQStickerBridge smoothly follows whenever the user drags, resizes, minimizes, hides, or restores the docked app.
 /// Strictly tracks at most one target app at a time (mutually exclusive).
 /// </summary>
 internal sealed class QQWindowTrackerService : IDisposable
@@ -20,17 +20,19 @@ internal sealed class QQWindowTrackerService : IDisposable
     private uint _trackedPid;
     private IntPtr _locationHook = IntPtr.Zero;
     private IntPtr _stateHook = IntPtr.Zero;
+    private IntPtr _visibilityHook = IntPtr.Zero;
     private NativeMethods.WinEventDelegate? _winEventDelegate;
 
     private NativeMethods.RECT _lastReportedRect;
     private bool _hasLastRect;
+    private bool _wasTargetVisible;
 
     public DockTarget CurrentTarget => _currentTarget;
     public bool IsEnabled => _currentTarget != DockTarget.None;
-    public bool IsAttached => _trackedHwnd != IntPtr.Zero && NativeMethods.IsWindow(_trackedHwnd);
+    public bool IsAttached => _trackedHwnd != IntPtr.Zero && _wasTargetVisible && NativeMethods.IsWindow(_trackedHwnd);
 
     public event Action<DockTarget, IntPtr, NativeMethods.RECT>? TargetBoundsChanged;
-    public event Action<DockTarget>? TargetNotFoundOrHidden;
+    public event Action<DockTarget, bool>? TargetVisibilityChanged; // true = restored/opened, false = minimized/hidden/closed
 
     public QQWindowTrackerService(Dispatcher dispatcher)
     {
@@ -39,7 +41,7 @@ internal sealed class QQWindowTrackerService : IDisposable
 
         _watchdogTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(350)
+            Interval = TimeSpan.FromMilliseconds(250)
         };
         _watchdogTimer.Tick += OnWatchdogTick;
     }
@@ -56,8 +58,9 @@ internal sealed class QQWindowTrackerService : IDisposable
 
         _currentTarget = target;
         _hasLastRect = false;
+        _wasTargetVisible = false;
         _watchdogTimer.Start();
-        return TryAttachAndEmit(forceEmit: true);
+        return TryAttachAndEmit(forceEmit: true, emitVisibilityTransition: false);
     }
 
     public void Stop()
@@ -68,6 +71,7 @@ internal sealed class QQWindowTrackerService : IDisposable
         _trackedHwnd = IntPtr.Zero;
         _trackedPid = 0;
         _hasLastRect = false;
+        _wasTargetVisible = false;
     }
 
     private void OnWatchdogTick(object? sender, EventArgs e)
@@ -76,60 +80,108 @@ internal sealed class QQWindowTrackerService : IDisposable
 
         if (_trackedHwnd != IntPtr.Zero)
         {
-            if (!NativeMethods.IsWindow(_trackedHwnd) ||
-                !NativeMethods.IsWindowVisible(_trackedHwnd) ||
-                NativeMethods.IsIconic(_trackedHwnd))
+            if (!NativeMethods.IsWindow(_trackedHwnd))
             {
+                // Window handle destroyed (app closed or recreated its main window)
                 DetachHooks();
                 _trackedHwnd = IntPtr.Zero;
                 _trackedPid = 0;
                 _hasLastRect = false;
 
-                if (!TryAttachAndEmit(forceEmit: true))
+                if (!TryAttachAndEmit(forceEmit: true, emitVisibilityTransition: true))
                 {
-                    TargetNotFoundOrHidden?.Invoke(_currentTarget);
+                    NotifyVisibilityState(isVisible: false);
                 }
                 return;
             }
 
-            if (NativeMethods.GetVisibleWindowRect(_trackedHwnd, out var rect))
+            bool nowVisible = IsWindowUsableVisible(_trackedHwnd, out var rect);
+            if (!nowVisible)
             {
-                EmitIfValidAndChanged(_trackedHwnd, rect, forceEmit: false);
+                // Keep hooks alive while minimized/hidden in tray so restore fires instantaneously!
+                _hasLastRect = false;
+                // Check if another visible window of the same app is open (e.g. separate chat window)
+                var alt = FindTargetWindow(_currentTarget);
+                if (alt != null && alt.Value.Handle != _trackedHwnd)
+                {
+                    AttachToWindow(alt.Value.Handle, alt.Value.Pid);
+                    NotifyVisibilityState(isVisible: true);
+                    EmitIfValidAndChanged(_trackedHwnd, alt.Value.Rect, forceEmit: true);
+                    return;
+                }
+
+                NotifyVisibilityState(isVisible: false);
+                return;
             }
+
+            // Target is visible & not minimized
+            bool justRestored = !_wasTargetVisible;
+            NotifyVisibilityState(isVisible: true);
+            EmitIfValidAndChanged(_trackedHwnd, rect, forceEmit: justRestored);
             return;
         }
 
-        TryAttachAndEmit(forceEmit: true);
+        // Not attached yet — try finding target window (e.g. user just launched QQ or WeChat)
+        TryAttachAndEmit(forceEmit: true, emitVisibilityTransition: true);
     }
 
-    private bool TryAttachAndEmit(bool forceEmit)
+    private bool TryAttachAndEmit(bool forceEmit, bool emitVisibilityTransition)
     {
-        var win = _currentTarget switch
-        {
-            DockTarget.QQ => NativeMethods.FindMainQQWindow(),
-            DockTarget.WeChat => NativeMethods.FindMainWeChatWindow(),
-            _ => null
-        };
-
+        var win = FindTargetWindow(_currentTarget);
         if (win == null)
             return false;
 
-        if (_trackedHwnd != win.Value.Handle || _trackedPid != win.Value.Pid)
+        AttachToWindow(win.Value.Handle, win.Value.Pid);
+
+        if (emitVisibilityTransition)
         {
-            DetachHooks();
-            _trackedHwnd = win.Value.Handle;
-            _trackedPid = win.Value.Pid;
-            InstallHooks(_trackedPid);
+            NotifyVisibilityState(isVisible: true);
+        }
+        else
+        {
+            _wasTargetVisible = true;
         }
 
         EmitIfValidAndChanged(_trackedHwnd, win.Value.Rect, forceEmit);
         return true;
     }
 
+    private void AttachToWindow(IntPtr hwnd, uint pid)
+    {
+        if (_trackedHwnd == hwnd && _trackedPid == pid && _locationHook != IntPtr.Zero)
+            return;
+
+        DetachHooks();
+        _trackedHwnd = hwnd;
+        _trackedPid = pid;
+        InstallHooks(_trackedPid);
+    }
+
+    private static (IntPtr Handle, uint Pid, NativeMethods.RECT Rect, string Title)? FindTargetWindow(DockTarget target) =>
+        target switch
+        {
+            DockTarget.QQ => NativeMethods.FindMainQQWindow(),
+            DockTarget.WeChat => NativeMethods.FindMainWeChatWindow(),
+            _ => null
+        };
+
+    private static bool IsWindowUsableVisible(IntPtr hwnd, out NativeMethods.RECT rect)
+    {
+        rect = default;
+        if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd))
+            return false;
+
+        if (!NativeMethods.GetVisibleWindowRect(hwnd, out rect))
+            return false;
+
+        return rect.Width >= 300 && rect.Height >= 250 && rect.Left > -10000;
+    }
+
     private void InstallHooks(uint pid)
     {
         if (_winEventDelegate == null || pid == 0) return;
 
+        // Real-time drag / resize location updates (60Hz+)
         _locationHook = NativeMethods.SetWinEventHook(
             NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
             NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
@@ -139,9 +191,20 @@ internal sealed class QQWindowTrackerService : IDisposable
             0,
             NativeMethods.WINEVENT_OUTOFCONTEXT);
 
+        // Move/size end + minimize/restore transitions
         _stateHook = NativeMethods.SetWinEventHook(
             NativeMethods.EVENT_SYSTEM_MOVESIZEEND,
             NativeMethods.EVENT_SYSTEM_MINIMIZEEND,
+            IntPtr.Zero,
+            _winEventDelegate,
+            pid,
+            0,
+            NativeMethods.WINEVENT_OUTOFCONTEXT);
+
+        // Hide-to-tray / show-from-tray transitions (WeChat/QQ tray toggle)
+        _visibilityHook = NativeMethods.SetWinEventHook(
+            NativeMethods.EVENT_OBJECT_SHOW,
+            NativeMethods.EVENT_OBJECT_HIDE,
             IntPtr.Zero,
             _winEventDelegate,
             pid,
@@ -161,6 +224,11 @@ internal sealed class QQWindowTrackerService : IDisposable
             NativeMethods.UnhookWinEvent(_stateHook);
             _stateHook = IntPtr.Zero;
         }
+        if (_visibilityHook != IntPtr.Zero)
+        {
+            NativeMethods.UnhookWinEvent(_visibilityHook);
+            _visibilityHook = IntPtr.Zero;
+        }
     }
 
     private void OnWinEvent(
@@ -176,19 +244,46 @@ internal sealed class QQWindowTrackerService : IDisposable
         if (idObject != NativeMethods.OBJID_WINDOW) return;
         if (hwnd != _trackedHwnd) return;
 
-        if (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZESTART)
+        if (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZESTART ||
+            eventType == NativeMethods.EVENT_OBJECT_HIDE)
         {
             _hasLastRect = false;
-            TargetNotFoundOrHidden?.Invoke(_currentTarget);
+            NotifyVisibilityState(isVisible: false);
             return;
         }
 
-        if (NativeMethods.IsIconic(hwnd) || !NativeMethods.IsWindowVisible(hwnd))
+        if (!IsWindowUsableVisible(hwnd, out var rect))
             return;
 
-        if (NativeMethods.GetVisibleWindowRect(hwnd, out var rect))
+        bool justRestored = !_wasTargetVisible ||
+                            eventType == NativeMethods.EVENT_SYSTEM_MINIMIZEEND ||
+                            eventType == NativeMethods.EVENT_OBJECT_SHOW;
+
+        NotifyVisibilityState(isVisible: true);
+        EmitIfValidAndChanged(hwnd, rect, forceEmit: justRestored);
+    }
+
+    private void NotifyVisibilityState(bool isVisible)
+    {
+        if (_wasTargetVisible == isVisible)
+            return;
+
+        _wasTargetVisible = isVisible;
+        var targetSnapshot = _currentTarget;
+        if (targetSnapshot == DockTarget.None)
+            return;
+
+        if (_dispatcher.CheckAccess())
         {
-            EmitIfValidAndChanged(hwnd, rect, forceEmit: eventType == NativeMethods.EVENT_SYSTEM_MINIMIZEEND);
+            TargetVisibilityChanged?.Invoke(targetSnapshot, isVisible);
+        }
+        else
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (_currentTarget == targetSnapshot)
+                    TargetVisibilityChanged?.Invoke(targetSnapshot, isVisible);
+            });
         }
     }
 
