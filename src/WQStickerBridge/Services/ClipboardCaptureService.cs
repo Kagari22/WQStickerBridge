@@ -50,32 +50,50 @@ public sealed class ClipboardCaptureService
         if (sticker == null || !File.Exists(sticker.FilePath))
             return;
 
-        try
+        for (int attempt = 0; attempt < 5; attempt++)
         {
-            _suppressUntilUtc = DateTime.UtcNow.AddMilliseconds(900);
-
-            var dataObj = new System.Windows.DataObject();
-            var files = new StringCollection { sticker.FilePath };
-            dataObj.SetFileDropList(files);
-
-            // Preferred DropEffect = Copy
-            byte[] dropEffect = BitConverter.GetBytes((int)System.Windows.DragDropEffects.Copy);
-            dataObj.SetData("Preferred DropEffect", new MemoryStream(dropEffect));
-
-            System.Windows.Clipboard.SetDataObject(dataObj, true);
-            _suppressedUntilSeq = NativeMethods.GetClipboardSequenceNumber();
-            _lastHandledSeq = _suppressedUntilSeq;
-
-            if (!silent)
+            try
             {
-                StatusMessage?.Invoke($"已复制 {sticker.Format} 表情，可在 QQ 聊天框按 Ctrl+V 粘贴");
+                _suppressUntilUtc = DateTime.UtcNow.AddMilliseconds(900);
+                uint seqBefore = NativeMethods.GetClipboardSequenceNumber();
+
+                var dataObj = new System.Windows.DataObject();
+                var files = new StringCollection { sticker.FilePath };
+                dataObj.SetFileDropList(files);
+
+                // Preferred DropEffect = Copy
+                byte[] dropEffect = BitConverter.GetBytes((int)System.Windows.DragDropEffects.Copy);
+                dataObj.SetData("Preferred DropEffect", new MemoryStream(dropEffect));
+
+                // On last retry, use copy:false to avoid OleFlushClipboard throwing CLIPBRD_E_CANT_OPEN
+                System.Windows.Clipboard.SetDataObject(dataObj, attempt < 3);
+                _suppressedUntilSeq = NativeMethods.GetClipboardSequenceNumber();
+                _lastHandledSeq = _suppressedUntilSeq;
+
+                if (!silent)
+                {
+                    StatusMessage?.Invoke($"已复制 {sticker.Format} 表情，可在 QQ 聊天框按 Ctrl+V 粘贴");
+                }
+                return;
+            }
+            catch
+            {
+                // If OleFlushClipboard threw after OleSetClipboard already updated the clipboard, treat as success!
+                uint seqNow = NativeMethods.GetClipboardSequenceNumber();
+                if (seqNow != _lastHandledSeq && attempt >= 1)
+                {
+                    _suppressedUntilSeq = seqNow;
+                    _lastHandledSeq = seqNow;
+                    if (!silent)
+                        StatusMessage?.Invoke($"已复制 {sticker.Format} 表情，可在 QQ 聊天框按 Ctrl+V 粘贴");
+                    return;
+                }
+                System.Threading.Thread.Sleep(30);
             }
         }
-        catch
-        {
-            if (!silent)
-                StatusMessage?.Invoke("复制失败：剪贴板正被其他程序占用");
-        }
+
+        if (!silent)
+            StatusMessage?.Invoke("复制失败：剪贴板正被其他程序占用");
     }
 
     public async void OnClipboardUpdateMessage()

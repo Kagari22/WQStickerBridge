@@ -211,6 +211,94 @@ internal static class NativeMethods
         public IntPtr dwExtraInfo;
     }
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalUnlock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
+
+    private const uint CF_UNICODETEXT = 13;
+    private const uint GMEM_MOVEABLE = 0x0002;
+
+    /// <summary>
+    /// Reliably copies Unicode text (including surrogate-pair Emojis) directly via Win32 clipboard API.
+    /// Avoids WPF Clipboard.SetText's notorious OleFlushClipboard CLIPBRD_E_CANT_OPEN false exception.
+    /// </summary>
+    public static bool TrySetClipboardUnicodeText(string text)
+    {
+        if (text == null) return false;
+
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            if (OpenClipboard(IntPtr.Zero))
+            {
+                try
+                {
+                    EmptyClipboard();
+                    byte[] bytes = Encoding.Unicode.GetBytes(text + "\0");
+                    IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)bytes.Length);
+                    if (hGlobal == IntPtr.Zero)
+                        return false;
+
+                    IntPtr locked = GlobalLock(hGlobal);
+                    if (locked == IntPtr.Zero)
+                    {
+                        GlobalFree(hGlobal);
+                        return false;
+                    }
+
+                    try
+                    {
+                        Marshal.Copy(bytes, 0, locked, bytes.Length);
+                    }
+                    finally
+                    {
+                        GlobalUnlock(hGlobal);
+                    }
+
+                    if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero)
+                    {
+                        GlobalFree(hGlobal);
+                        return false;
+                    }
+
+                    // Ownership of hGlobal now belongs to Windows
+                    return true;
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            }
+
+            System.Threading.Thread.Sleep(25);
+        }
+
+        return false;
+    }
+
     public static void SendCtrlV()
     {
         var inputs = new INPUT[4];

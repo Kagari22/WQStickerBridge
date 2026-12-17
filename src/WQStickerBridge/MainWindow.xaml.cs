@@ -627,17 +627,16 @@ public partial class MainWindow : Window
 
     private void CopyEmojiToClipboard(EmojiEntry entry, bool silent = false)
     {
-        try
+        bool ok = NativeMethods.TrySetClipboardUnicodeText(entry.Glyph);
+        if (ok)
         {
-            System.Windows.Clipboard.SetText(entry.Glyph);
             RecordRecentEmoji(entry.Glyph);
             if (!silent)
                 SetStatus($"已复制 {entry.Glyph}（{entry.Name}） — 在 QQ/微信按 Ctrl+V 即可粘贴");
         }
-        catch
+        else if (!silent)
         {
-            if (!silent)
-                SetStatus("复制 Emoji 失败，请重试");
+            SetStatus("复制 Emoji 失败：剪贴板正被其他程序长时间占用");
         }
     }
 
