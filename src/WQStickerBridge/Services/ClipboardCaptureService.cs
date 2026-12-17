@@ -35,6 +35,7 @@ public sealed class ClipboardCaptureService
     };
 
     public event Action<StickerItem, bool>? StickerCaptured;
+    public event Action<PreparedStickerImport>? SimilarStickerDetected;
     public event Action<string>? StatusMessage;
 
     public ClipboardCaptureService(StickerLibraryService library, SettingsService settings)
@@ -124,6 +125,48 @@ public sealed class ClipboardCaptureService
                     return;
             }
 
+            var payloads = await ExtractRawPayloadsAsync(dataObj);
+            if (payloads.Count == 0)
+                return;
+
+            // If single captured item and smart dedup is enabled, check visual similarity before committing!
+            if (payloads.Count == 1 && _settings.Current.SmartDedupEnabled && SimilarStickerDetected != null)
+            {
+                var p = payloads[0];
+                var prepared = await _library.PrepareImportFromBytesAsync(
+                    p.Bytes,
+                    StickerSource.ClipboardCapture,
+                    p.DisplayName,
+                    p.OriginalPath,
+                    checkSimilarity: true,
+                    _settings.Current.SmartDedupThreshold);
+
+                if (prepared == null)
+                    return;
+
+                if (prepared.SimilarMatch != null)
+                {
+                    SimilarStickerDetected.Invoke(prepared);
+                    return;
+                }
+
+                var committed = await _library.CommitPreparedImportAsync(prepared);
+                if (committed.Success && committed.Item != null)
+                {
+                    StickerCaptured?.Invoke(committed.Item, committed.IsNew);
+                    if (_settings.Current.AutoRewriteClipboardForQQ)
+                    {
+                        CopyStickerForQQ(committed.Item, silent: true);
+                        StatusMessage?.Invoke($"已捕获微信 {committed.Item.Format} 表情并修复剪贴板 — 可直接拖入或 Ctrl+V 到 QQ");
+                    }
+                    else
+                    {
+                        StatusMessage?.Invoke($"已捕获 {committed.Item.Format} 表情 — 可直接拖入 QQ 聊天框");
+                    }
+                }
+                return;
+            }
+
             var imported = await ExtractAndImportAsync(dataObj, StickerSource.ClipboardCapture);
             if (imported.Count == 0)
                 return;
@@ -154,6 +197,96 @@ public sealed class ClipboardCaptureService
         {
             _isProcessing = false;
         }
+    }
+
+    public async Task<List<(byte[] Bytes, string? DisplayName, string? OriginalPath)>> ExtractRawPayloadsAsync(System.Windows.IDataObject dataObj)
+    {
+        var list = new List<(byte[] Bytes, string? DisplayName, string? OriginalPath)>();
+
+        // 1. FileDrop (only individual files, not directories)
+        if (TryGetFileDropList(dataObj, out var dropFiles))
+        {
+            if (dropFiles.Length <= 3 && dropFiles.All(File.Exists))
+            {
+                foreach (var file in dropFiles)
+                {
+                    try
+                    {
+                        var info = new FileInfo(file);
+                        if (info.Length < 64 || info.Length > 25 * 1024 * 1024) continue;
+                        byte[] bytes = await File.ReadAllBytesAsync(file);
+                        string name = Path.GetFileNameWithoutExtension(file);
+                        if (string.IsNullOrWhiteSpace(name) || name.Length >= 32)
+                            name = $"表情_{DateTime.Now:MMdd_HHmmss}";
+                        list.Add((bytes, name, file));
+                    }
+                    catch { }
+                }
+            }
+            if (list.Count > 0) return list;
+        }
+
+        // 2. CF_HTML <img src="file:///..."> or base64
+        if (TryGetHtml(dataObj, out var html) && !string.IsNullOrWhiteSpace(html))
+        {
+            var matches = HtmlImgSrcRegex.Matches(html);
+            foreach (Match m in matches)
+            {
+                string src = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value.Trim());
+                if (src.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                    Uri.TryCreate(src, UriKind.Absolute, out var uri) && uri.IsFile && File.Exists(uri.LocalPath))
+                {
+                    try
+                    {
+                        byte[] bytes = await File.ReadAllBytesAsync(uri.LocalPath);
+                        list.Add((bytes, $"表情_{DateTime.Now:MMdd_HHmmss}", uri.LocalPath));
+                    }
+                    catch { }
+                }
+                else if (src.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    int comma = src.IndexOf(',');
+                    if (comma > 0)
+                    {
+                        try
+                        {
+                            byte[] raw = Convert.FromBase64String(src[(comma + 1)..]);
+                            list.Add((raw, $"表情_{DateTime.Now:MMdd_HHmmss}", null));
+                        }
+                        catch { }
+                    }
+                }
+            }
+            if (list.Count > 0) return list;
+        }
+
+        // 3. Raw binary image streams
+        string[] rawFormats = { "GIF", "image/gif", "PNG", "image/png", "JFIF", "image/jpeg" };
+        foreach (var fmt in rawFormats)
+        {
+            if (TryGetRawBytes(dataObj, fmt, out var rawBytes) && rawBytes.Length >= 16)
+            {
+                list.Add((rawBytes, $"表情_{DateTime.Now:MMdd_HHmmss}", null));
+                return list;
+            }
+        }
+
+        // 4. Fallback WPF BitmapSource -> PNG
+        var bmp = TryGetBitmapSource(dataObj);
+        if (bmp != null)
+        {
+            try
+            {
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bmp));
+                using var ms = new MemoryStream();
+                encoder.Save(ms);
+                list.Add((ms.ToArray(), $"表情_{DateTime.Now:MMdd_HHmmss}", null));
+            }
+            catch { }
+        }
+
+        return list;
     }
 
     public async Task<List<ImportResult>> ExtractAndImportAsync(System.Windows.IDataObject dataObj, StickerSource source)

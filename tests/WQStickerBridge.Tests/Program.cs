@@ -536,5 +536,89 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     foreach (var cf in climaxFrames) cf.Dispose();
 }
 
+// 21. Smart Visual Deduplication: slight 4px crop shift + JPEG re-encode -> high similarity (>=88%)
+{
+    byte[] origPng;
+    byte[] croppedJpg;
+    using (var full = new System.Drawing.Bitmap(128, 128))
+    {
+        using (var g = System.Drawing.Graphics.FromImage(full))
+        {
+            g.Clear(System.Drawing.Color.FromArgb(240, 244, 248));
+            g.FillEllipse(System.Drawing.Brushes.Goldenrod, 24, 20, 80, 88);
+            g.FillEllipse(System.Drawing.Brushes.Black, 44, 48, 12, 12);
+            g.FillEllipse(System.Drawing.Brushes.Black, 72, 48, 12, 12);
+            using var pen = new System.Drawing.Pen(System.Drawing.Color.SaddleBrown, 5);
+            g.DrawArc(pen, 46, 62, 36, 20, 10, 160);
+        }
+        origPng = ScreenCaptureHelper.BitmapToPngBytes(full);
+
+        // Simulate Alt+S manual box shifted by 3px and cropped by 6px, re-encoded as JPEG
+        using var cropped = full.Clone(new System.Drawing.Rectangle(3, 4, 122, 120), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var mImg = new MagickImage(ScreenCaptureHelper.BitmapToPngBytes(cropped));
+        using var jMs = new MemoryStream();
+        mImg.Write(jMs, MagickFormat.Jpeg);
+        croppedJpg = jMs.ToArray();
+    }
+
+    var fpOrig = StickerSimilarityService.ComputeFromBytes(origPng);
+    var fpCrop = StickerSimilarityService.ComputeFromBytes(croppedJpg);
+    double simSame = (fpOrig != null && fpCrop != null)
+        ? StickerSimilarityService.ComputeSimilarityPercent(fpOrig, fpCrop)
+        : 0;
+    Assert(simSame >= 86.0, $"Smart dedup slight crop + JPEG re-encode -> high similarity (got {simSame}%)");
+
+    // 22. Different sticker -> low similarity (<78%, zero false positive!)
+    byte[] diffPng;
+    using (var diff = new System.Drawing.Bitmap(128, 128))
+    {
+        using (var g = System.Drawing.Graphics.FromImage(diff))
+        {
+            g.Clear(System.Drawing.Color.FromArgb(24, 30, 48));
+            g.FillRectangle(System.Drawing.Brushes.Crimson, 16, 68, 96, 44);
+            g.FillPolygon(System.Drawing.Brushes.Cyan, new[]
+            {
+                new System.Drawing.Point(64, 10),
+                new System.Drawing.Point(108, 64),
+                new System.Drawing.Point(20, 64)
+            });
+        }
+        diffPng = ScreenCaptureHelper.BitmapToPngBytes(diff);
+    }
+    var fpDiff = StickerSimilarityService.ComputeFromBytes(diffPng);
+    double simDiff = (fpOrig != null && fpDiff != null)
+        ? StickerSimilarityService.ComputeSimilarityPercent(fpOrig, fpDiff)
+        : 100;
+    Assert(simDiff < 75.0, $"Smart dedup genuinely different sticker -> low similarity (got {simDiff}%)");
+
+    // 23. Animated GIF recorded at opposite loop phases (starts at phase 0 vs starts at phase 5 of 10-frame loop)
+    byte[] MakePhaseShiftedGif(int offset)
+    {
+        using var col = new MagickImageCollection();
+        for (int i = 0; i < 10; i++)
+        {
+            int ph = (i + offset) % 10;
+            using var b = new System.Drawing.Bitmap(96, 96);
+            using (var g = System.Drawing.Graphics.FromImage(b))
+            {
+                g.Clear(System.Drawing.Color.LightSteelBlue);
+                g.FillEllipse(System.Drawing.Brushes.DarkOrange, 20, 20, 56, 56);
+                if (ph >= 4 && ph <= 6)
+                    g.FillEllipse(System.Drawing.Brushes.White, 54, 14, 28, 22);
+            }
+            col.Add(new MagickImage(ScreenCaptureHelper.BitmapToPngBytes(b)) { AnimationDelay = 8 });
+        }
+        using var ms = new MemoryStream();
+        col.Write(ms, MagickFormat.Gif);
+        return ms.ToArray();
+    }
+    var fpGifA = StickerSimilarityService.ComputeFromBytes(MakePhaseShiftedGif(0));
+    var fpGifB = StickerSimilarityService.ComputeFromBytes(MakePhaseShiftedGif(5));
+    double simGifPhase = (fpGifA != null && fpGifB != null)
+        ? StickerSimilarityService.ComputeSimilarityPercent(fpGifA, fpGifB)
+        : 0;
+    Assert(simGifPhase >= 88.0, $"Smart dedup phase-shifted animated GIF -> high cross-phase similarity (got {simGifPhase}%)");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

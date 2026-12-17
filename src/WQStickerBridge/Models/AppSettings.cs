@@ -30,6 +30,8 @@ public class AppSettings
     public ClipboardFilterMode ClipboardFilter { get; set; } = ClipboardFilterMode.WeChatOnly;
     public bool AutoRewriteClipboardForQQ { get; set; } = true;
     public bool AutoPasteOnDoubleClick { get; set; } = false;
+    public bool SmartDedupEnabled { get; set; } = true;
+    public double SmartDedupThreshold { get; set; } = 86.0;
     public GifPlaybackMode GifPlayback { get; set; } = GifPlaybackMode.HoverOnly;
     public double TileSize { get; set; } = 92;
     public bool CompactMode { get; set; } = false;

@@ -65,6 +65,14 @@ public class StickerItem : INotifyPropertyChanged
         set { if (_tags != value) { _tags = value; OnPropertyChanged(); } }
     }
 
+    // Visual fingerprint fields for smart perceptual deduplication (persisted in library.json)
+    public bool HasVisualFingerprint { get; set; }
+    public ulong PerceptualHash { get; set; }
+    public ulong DifferenceHash { get; set; }
+    public string ColorSignatureBase64 { get; set; } = string.Empty;
+    public ulong MidPerceptualHash { get; set; }
+    public string MidColorSignatureBase64 { get; set; } = string.Empty;
+
     [JsonIgnore]
     public string SourceBadge => Source switch
     {

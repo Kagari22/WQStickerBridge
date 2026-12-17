@@ -16,6 +16,16 @@ public sealed class ImportResult
     public bool Success => Item != null;
 }
 
+public sealed class PreparedStickerImport
+{
+    public ConvertedStickerData Converted { get; init; } = null!;
+    public StickerVisualFingerprint? Fingerprint { get; init; }
+    public StickerSource Source { get; init; }
+    public string DisplayName { get; init; } = string.Empty;
+    public string OriginalPath { get; init; } = string.Empty;
+    public SimilarStickerMatch? SimilarMatch { get; init; }
+}
+
 public sealed class StickerLibraryService
 {
     private readonly string _rootDir;
@@ -185,6 +195,10 @@ public sealed class StickerLibraryService
                 LastUsedAt = DateTime.MinValue
             };
 
+            var fp = await Task.Run(() => StickerSimilarityService.ComputeFromBytes(converted.QQReadyBytes));
+            if (fp != null)
+                StickerSimilarityService.ApplyToStickerItem(item, fp);
+
             _itemsById[item.Id] = item;
             SaveIndexUnsafe();
 
@@ -194,6 +208,272 @@ public sealed class StickerLibraryService
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>
+    /// Backfills perceptual visual fingerprints for existing stickers saved before smart dedup existed.
+    /// </summary>
+    public async Task<int> EnsureVisualFingerprintsAsync()
+    {
+        List<StickerItem> missing;
+        await _lock.WaitAsync();
+        try
+        {
+            missing = _itemsById.Values
+                .Where(x => !x.HasVisualFingerprint && File.Exists(x.FilePath))
+                .ToList();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+
+        if (missing.Count == 0)
+            return 0;
+
+        int updated = 0;
+        var computed = new List<(StickerItem Item, StickerVisualFingerprint Fp)>();
+        await Task.Run(() =>
+        {
+            foreach (var item in missing)
+            {
+                var fp = StickerSimilarityService.ComputeFromFile(item.FilePath);
+                if (fp != null)
+                    computed.Add((item, fp));
+            }
+        });
+
+        if (computed.Count == 0)
+            return 0;
+
+        await _lock.WaitAsync();
+        try
+        {
+            foreach (var (item, fp) in computed)
+            {
+                StickerSimilarityService.ApplyToStickerItem(item, fp);
+                updated++;
+            }
+            SaveIndexUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+
+        return updated;
+    }
+
+    /// <summary>
+    /// Prepares an interactive import by converting bytes and checking visual similarity against the library
+    /// BEFORE writing to disk, so the UI can prompt the user when a near-duplicate is detected.
+    /// </summary>
+    public async Task<PreparedStickerImport?> PrepareImportFromBytesAsync(
+        byte[] rawBytes,
+        StickerSource source,
+        string? displayName,
+        string? originalPath,
+        bool checkSimilarity,
+        double thresholdPercent)
+    {
+        var converted = await Task.Run(() => StickerConverter.ConvertForQQ(rawBytes));
+        if (converted == null)
+            return null;
+
+        var fp = await Task.Run(() => StickerSimilarityService.ComputeFromBytes(converted.QQReadyBytes));
+        SimilarStickerMatch? match = null;
+
+        if (checkSimilarity)
+        {
+            await EnsureVisualFingerprintsAsync();
+            await _lock.WaitAsync();
+            try
+            {
+                if (_itemsById.TryGetValue(converted.Id, out var exact))
+                {
+                    match = new SimilarStickerMatch
+                    {
+                        ExistingItem = exact,
+                        SimilarityPercent = 100.0,
+                        IsExactHash = true
+                    };
+                }
+                else if (fp != null)
+                {
+                    match = StickerSimilarityService.FindMostSimilar(fp, converted.Id, _itemsById.Values, thresholdPercent);
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        string cleanName = string.IsNullOrWhiteSpace(displayName)
+            ? $"表情_{DateTime.Now:MMdd_HHmmss}"
+            : displayName.Trim();
+
+        return new PreparedStickerImport
+        {
+            Converted = converted,
+            Fingerprint = fp,
+            Source = source,
+            DisplayName = cleanName,
+            OriginalPath = originalPath ?? string.Empty,
+            SimilarMatch = match
+        };
+    }
+
+    public async Task<PreparedStickerImport?> PrepareImportFromFileAsync(
+        string filePath,
+        StickerSource source,
+        bool checkSimilarity,
+        double thresholdPercent)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return null;
+
+        byte[] bytes = await ReadFileWithRetryAsync(filePath);
+        if (bytes.Length == 0)
+            return null;
+
+        string name = Path.GetFileNameWithoutExtension(filePath);
+        if (string.IsNullOrWhiteSpace(name) || name.Length >= 32)
+            name = $"表情_{DateTime.Now:MMdd_HHmmss}";
+
+        return await PrepareImportFromBytesAsync(bytes, source, name, filePath, checkSimilarity, thresholdPercent);
+    }
+
+    public async Task<ImportResult> CommitPreparedImportAsync(PreparedStickerImport prepared)
+    {
+        var converted = prepared.Converted;
+        await _lock.WaitAsync();
+        try
+        {
+            if (_itemsById.TryGetValue(converted.Id, out var existing))
+            {
+                if (!File.Exists(existing.FilePath))
+                    await File.WriteAllBytesAsync(existing.FilePath, converted.QQReadyBytes);
+                if (!File.Exists(existing.ThumbnailPath))
+                    await File.WriteAllBytesAsync(existing.ThumbnailPath, converted.ThumbnailPngBytes);
+
+                existing.AddedAt = DateTime.Now;
+                SaveIndexUnsafe();
+                return new ImportResult { Item = existing, IsNew = false };
+            }
+
+            string targetFile = Path.Combine(_stickersDir, converted.Id + converted.Extension);
+            string thumbFile = Path.Combine(_thumbsDir, converted.Id + ".png");
+
+            await File.WriteAllBytesAsync(targetFile, converted.QQReadyBytes);
+            await File.WriteAllBytesAsync(thumbFile, converted.ThumbnailPngBytes);
+
+            var item = new StickerItem
+            {
+                Id = converted.Id,
+                FilePath = targetFile,
+                ThumbnailPath = thumbFile,
+                OriginalPath = prepared.OriginalPath,
+                DisplayName = prepared.DisplayName,
+                Format = converted.FormatLabel,
+                IsAnimated = converted.IsAnimated,
+                Width = converted.Width,
+                Height = converted.Height,
+                FileSize = converted.QQReadyBytes.Length,
+                Source = prepared.Source,
+                AddedAt = DateTime.Now,
+                LastUsedAt = DateTime.MinValue
+            };
+
+            if (prepared.Fingerprint != null)
+                StickerSimilarityService.ApplyToStickerItem(item, prepared.Fingerprint);
+
+            _itemsById[item.Id] = item;
+            SaveIndexUnsafe();
+            return new ImportResult { Item = item, IsNew = true };
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Replaces an existing similar sticker's image bytes with the newly prepared one
+    /// while preserving its display name, tags, favorite state, and usage count.
+    /// </summary>
+    public async Task<StickerItem> ReplaceExistingStickerAsync(StickerItem existing, PreparedStickerImport prepared)
+    {
+        var converted = prepared.Converted;
+        await _lock.WaitAsync();
+        try
+        {
+            string oldId = existing.Id;
+            string oldFile = existing.FilePath;
+            string oldThumb = existing.ThumbnailPath;
+
+            string newFile = Path.Combine(_stickersDir, converted.Id + converted.Extension);
+            string newThumb = Path.Combine(_thumbsDir, converted.Id + ".png");
+
+            await File.WriteAllBytesAsync(newFile, converted.QQReadyBytes);
+            await File.WriteAllBytesAsync(newThumb, converted.ThumbnailPngBytes);
+
+            _itemsById.Remove(oldId);
+
+            var replacement = new StickerItem
+            {
+                Id = converted.Id,
+                FilePath = newFile,
+                ThumbnailPath = newThumb,
+                OriginalPath = prepared.OriginalPath,
+                DisplayName = existing.DisplayName,
+                Format = converted.FormatLabel,
+                IsAnimated = converted.IsAnimated,
+                Width = converted.Width,
+                Height = converted.Height,
+                FileSize = converted.QQReadyBytes.Length,
+                Source = prepared.Source,
+                AddedAt = DateTime.Now,
+                LastUsedAt = existing.LastUsedAt,
+                UseCount = existing.UseCount,
+                IsFavorite = existing.IsFavorite,
+                Tags = existing.Tags
+            };
+
+            if (prepared.Fingerprint != null)
+                StickerSimilarityService.ApplyToStickerItem(replacement, prepared.Fingerprint);
+
+            _itemsById[replacement.Id] = replacement;
+            SaveIndexUnsafe();
+
+            if (!string.Equals(oldFile, newFile, StringComparison.OrdinalIgnoreCase))
+                TryDeleteFile(oldFile);
+            if (!string.Equals(oldThumb, newThumb, StringComparison.OrdinalIgnoreCase))
+                TryDeleteFile(oldThumb);
+
+            return replacement;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<List<(StickerItem Older, StickerItem Newer, double SimilarityPercent)>> FindSimilarPairsInLibraryAsync(double thresholdPercent)
+    {
+        await EnsureVisualFingerprintsAsync();
+        List<StickerItem> snapshot;
+        await _lock.WaitAsync();
+        try
+        {
+            snapshot = _itemsById.Values.ToList();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+
+        return await Task.Run(() => StickerSimilarityService.FindAllSimilarPairs(snapshot, thresholdPercent));
     }
 
     public async Task<(int Added, int Skipped, int EncryptedSkipped)> ImportFolderAsync(

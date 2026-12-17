@@ -76,6 +76,11 @@ public partial class MainWindow : Window
             });
         };
 
+        _clipboardService.SimilarStickerDetected += prepared =>
+        {
+            Dispatcher.Invoke(() => _ = HandlePreparedImportWithDedupAsync(prepared, copyToClipboard: _settingsService.Current.AutoRewriteClipboardForQQ));
+        };
+
         _clipboardService.StatusMessage += msg =>
         {
             Dispatcher.Invoke(() => SetStatus(msg));
@@ -186,6 +191,9 @@ public partial class MainWindow : Window
             bool found = _qqTracker.Start(_settingsService.Current.DockTarget);
             UpdateDockVisual(waiting: !found);
         }
+
+        // Lazily backfill perceptual visual fingerprints for existing stickers in background
+        _ = _libraryService.EnsureVisualFingerprintsAsync();
 
         await StartWeChatSyncAsync();
     }
@@ -442,6 +450,20 @@ public partial class MainWindow : Window
 
         e.Handled = true;
         SetStatus("正在解析并转换拖入的表情...");
+
+        // For 1-3 individual dropped stickers with smart dedup enabled, run visual similarity check & prompt!
+        if (_settingsService.Current.SmartDedupEnabled)
+        {
+            var rawPayloads = await _clipboardService.ExtractRawPayloadsAsync(e.Data);
+            if (rawPayloads.Count is >= 1 and <= 3)
+            {
+                foreach (var p in rawPayloads)
+                {
+                    await ImportBytesWithDedupPromptAsync(p.Bytes, StickerSource.DragDropImport, p.DisplayName, p.OriginalPath, copyToClipboard: false);
+                }
+                return;
+            }
+        }
 
         var imported = await _clipboardService.ExtractAndImportAsync(e.Data, StickerSource.DragDropImport);
         if (imported.Count == 0)
@@ -770,24 +792,20 @@ public partial class MainWindow : Window
 
             if (overlay.SelectedAction == CaptureOverlayAction.StaticPng && overlay.CapturedStaticPngBytes != null)
             {
-                var res = await _libraryService.ImportBytesAsync(
+                Opacity = prevOpacity;
+                if (wasVisible && !IsVisible) Show();
+                await ImportBytesWithDedupPromptAsync(
                     overlay.CapturedStaticPngBytes,
                     StickerSource.DragDropImport,
-                    $"微信表情_{DateTime.Now:HHmmss}");
-
-                if (res.Success && res.Item != null)
-                {
-                    UpsertStickerInMemory(res.Item, bringToFront: true);
-                    RefreshGrid();
-                    _clipboardService.CopyStickerForQQ(res.Item, silent: true);
-                    SetStatus("已抓取静图表情并复制 — 可直接拖进 QQ 或按 Ctrl+V 粘贴");
-                }
+                    $"微信表情_{DateTime.Now:HHmmss}",
+                    originalPath: null,
+                    copyToClipboard: true);
             }
             else if (overlay.SelectedAction == CaptureOverlayAction.RecordGif && !overlay.SelectedPhysicalRect.IsEmpty)
             {
                 // Allow DWM to flush the closed overlay frame completely before frame 0 capture
                 await Task.Delay(150);
-                await RecordGifFromRectAsync(overlay.SelectedPhysicalRect);
+                await RecordGifFromRectAsync(overlay.SelectedPhysicalRect, prevOpacity, wasVisible);
             }
         }
         finally
@@ -798,7 +816,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task RecordGifFromRectAsync(System.Drawing.Rectangle physicalRect)
+    private async Task RecordGifFromRectAsync(System.Drawing.Rectangle physicalRect, double restoreOpacity, bool restoreVisible)
     {
         using var cts = new CancellationTokenSource();
         var hud = new GifRecordingHudWindow();
@@ -852,26 +870,158 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var res = await _libraryService.ImportBytesAsync(
+            // Restore MainWindow cleanly before any potential DuplicateStickerDialog modal
+            Opacity = restoreOpacity;
+            if (restoreVisible && !IsVisible) Show();
+
+            await ImportBytesWithDedupPromptAsync(
                 editor.ExportedBytes,
                 StickerSource.DragDropImport,
-                editor.ExportedIsAnimated ? $"微信动图_{DateTime.Now:HHmmss}" : $"微信表情_{DateTime.Now:HHmmss}");
-
-            if (res.Success && res.Item != null)
-            {
-                UpsertStickerInMemory(res.Item, bringToFront: true);
-                RefreshGrid();
-                _clipboardService.CopyStickerForQQ(res.Item, silent: true);
-                SetStatus(editor.ExportedIsAnimated
+                editor.ExportedIsAnimated ? $"微信动图_{DateTime.Now:HHmmss}" : $"微信表情_{DateTime.Now:HHmmss}",
+                originalPath: null,
+                copyToClipboard: true,
+                customSuccessMessage: editor.ExportedIsAnimated
                     ? $"已保存无缝循环动图 GIF（{editor.ExportedFrameCount}帧）并复制 — 可直接拖进 QQ！"
                     : "已存为高清 PNG 静图并复制 — 可直接拖进 QQ！");
-            }
         }
         finally
         {
             foreach (var f in rawFrames)
                 f.Dispose();
         }
+    }
+
+    private async Task ImportBytesWithDedupPromptAsync(
+        byte[] rawBytes,
+        StickerSource source,
+        string? displayName,
+        string? originalPath,
+        bool copyToClipboard,
+        string? customSuccessMessage = null)
+    {
+        var prepared = await _libraryService.PrepareImportFromBytesAsync(
+            rawBytes,
+            source,
+            displayName,
+            originalPath,
+            _settingsService.Current.SmartDedupEnabled,
+            _settingsService.Current.SmartDedupThreshold);
+
+        if (prepared == null)
+        {
+            SetStatus("无法识别该图片格式");
+            return;
+        }
+
+        await HandlePreparedImportWithDedupAsync(prepared, copyToClipboard, customSuccessMessage);
+    }
+
+    private async Task HandlePreparedImportWithDedupAsync(
+        PreparedStickerImport prepared,
+        bool copyToClipboard,
+        string? customSuccessMessage = null)
+    {
+        if (prepared.SimilarMatch != null)
+        {
+            var match = prepared.SimilarMatch;
+            var dlg = new DuplicateStickerDialog(
+                match.ExistingItem,
+                prepared,
+                match.SimilarityPercent,
+                match.IsExactHash);
+
+            if (IsVisible && WindowState != WindowState.Minimized)
+                dlg.Owner = this;
+
+            bool confirmed = dlg.ShowDialog() == true;
+            var choice = confirmed ? dlg.Resolution : DuplicateResolution.KeepExisting;
+
+            if (choice == DuplicateResolution.KeepExisting)
+            {
+                UpsertStickerInMemory(match.ExistingItem, bringToFront: true);
+                RefreshGrid();
+                if (copyToClipboard)
+                    _clipboardService.CopyStickerForQQ(match.ExistingItem, silent: true);
+                SetStatus($"已智能去重：保留已有表情「{match.ExistingItem.DisplayName}」（相似度 {match.SimilarityPercent:F0}%）");
+                return;
+            }
+
+            if (choice == DuplicateResolution.ReplaceExisting && !match.IsExactHash)
+            {
+                string oldId = match.ExistingItem.Id;
+                var replaced = await _libraryService.ReplaceExistingStickerAsync(match.ExistingItem, prepared);
+                _allStickers.RemoveAll(x => x.Id.Equals(oldId, StringComparison.OrdinalIgnoreCase));
+                UpsertStickerInMemory(replaced, bringToFront: true);
+                RefreshGrid();
+                if (copyToClipboard)
+                    _clipboardService.CopyStickerForQQ(replaced, silent: true);
+                SetStatus($"已用新表情替换库中旧表情「{replaced.DisplayName}」 — 可直接拖进 QQ！");
+                return;
+            }
+        }
+
+        var res = await _libraryService.CommitPreparedImportAsync(prepared);
+        if (res.Success && res.Item != null)
+        {
+            UpsertStickerInMemory(res.Item, bringToFront: true);
+            RefreshGrid();
+            if (copyToClipboard)
+                _clipboardService.CopyStickerForQQ(res.Item, silent: true);
+            SetStatus(customSuccessMessage ?? $"已入库 {res.Item.Format} 表情「{res.Item.DisplayName}」 — 可直接拖进 QQ！");
+        }
+    }
+
+    private async Task RunLibraryDuplicateScanAsync()
+    {
+        double threshold = _settingsService.Current.SmartDedupThreshold;
+        SetStatus($"正在扫描表情库中相似度 ≥ {threshold:F0}% 的重复表情...");
+
+        var pairs = await _libraryService.FindSimilarPairsInLibraryAsync(threshold);
+        if (pairs.Count == 0)
+        {
+            SetStatus($"扫描完成：未发现相似度 ≥ {threshold:F0}% 的重复表情");
+            System.Windows.MessageBox.Show(
+                $"扫描完成！当前表情库中没有相似度 ≥ {threshold:F0}% 的重复表情。",
+                "智能去重扫描",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var deletedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int removedCount = 0;
+
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            var (older, newer, sim) = pairs[i];
+            if (deletedIds.Contains(older.Id) || deletedIds.Contains(newer.Id))
+                continue;
+
+            var dlg = new DuplicateStickerDialog(older, newer, sim, i + 1, pairs.Count) { Owner = this };
+            if (dlg.ShowDialog() != true)
+                break; // User closed dialog to stop scanning early
+
+            if (dlg.Resolution == DuplicateResolution.KeepExisting)
+            {
+                _libraryService.Delete(newer);
+                _allStickers.RemoveAll(x => x.Id.Equals(newer.Id, StringComparison.OrdinalIgnoreCase));
+                deletedIds.Add(newer.Id);
+                removedCount++;
+                RefreshGrid();
+            }
+            else if (dlg.Resolution == DuplicateResolution.ReplaceExisting)
+            {
+                _libraryService.Delete(older);
+                _allStickers.RemoveAll(x => x.Id.Equals(older.Id, StringComparison.OrdinalIgnoreCase));
+                deletedIds.Add(older.Id);
+                removedCount++;
+                RefreshGrid();
+            }
+        }
+
+        SetStatus(removedCount > 0
+            ? $"智能去重完成：共清理了 {removedCount} 个重复表情"
+            : "智能去重扫描已结束，未删除表情");
     }
 
     private void OnSearchTextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
@@ -904,6 +1054,22 @@ public partial class MainWindow : Window
 
         if (dlg.ShowDialog() != true || dlg.FileNames.Length == 0)
             return;
+
+        // Interactive dedup prompt for 1-3 selected files
+        if (_settingsService.Current.SmartDedupEnabled && dlg.FileNames.Length <= 3)
+        {
+            foreach (var file in dlg.FileNames)
+            {
+                var prepared = await _libraryService.PrepareImportFromFileAsync(
+                    file,
+                    StickerSource.FolderImport,
+                    checkSimilarity: true,
+                    _settingsService.Current.SmartDedupThreshold);
+                if (prepared != null)
+                    await HandlePreparedImportWithDedupAsync(prepared, copyToClipboard: false);
+            }
+            return;
+        }
 
         int added = 0;
         foreach (var file in dlg.FileNames)
@@ -953,7 +1119,11 @@ public partial class MainWindow : Window
             _trayService.UpdateCaptureState(_settingsService.Current.AutoCaptureClipboard);
             RefreshGrid();
 
-            if (dlg.RescanRequested)
+            if (dlg.ScanDuplicatesRequested)
+            {
+                await RunLibraryDuplicateScanAsync();
+            }
+            else if (dlg.RescanRequested)
             {
                 await StartWeChatSyncAsync();
             }

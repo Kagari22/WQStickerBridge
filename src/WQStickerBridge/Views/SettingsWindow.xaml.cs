@@ -13,6 +13,7 @@ public partial class SettingsWindow : Window
     private readonly ObservableCollection<string> _folders;
 
     public bool RescanRequested { get; private set; }
+    public bool ScanDuplicatesRequested { get; private set; }
 
     public SettingsWindow(AppSettings settings, WeChatEnvironmentInfo envInfo)
     {
@@ -23,6 +24,8 @@ public partial class SettingsWindow : Window
         WeChatOnlyCheck.IsChecked = settings.ClipboardFilter == ClipboardFilterMode.WeChatOnly;
         AutoRewriteCheck.IsChecked = settings.AutoRewriteClipboardForQQ;
         AutoPasteDoubleClickCheck.IsChecked = settings.AutoPasteOnDoubleClick;
+        SmartDedupCheck.IsChecked = settings.SmartDedupEnabled;
+        DedupThresholdSlider.Value = Math.Clamp(settings.SmartDedupThreshold, 78, 96);
         AlwaysPlayGifCheck.IsChecked = settings.GifPlayback == GifPlaybackMode.AlwaysPlay;
         MinimizeToTrayCheck.IsChecked = settings.MinimizeToTrayOnClose;
         TileSizeSlider.Value = Math.Clamp(settings.TileSize, 72, 132);
@@ -48,6 +51,7 @@ public partial class SettingsWindow : Window
     {
         TileSizeText.Text = $"{(int)TileSizeSlider.Value} px";
         OpacityText.Text = $"{(int)Math.Round(OpacitySlider.Value * 100)}%";
+        DedupThresholdText.Text = $"{(int)DedupThresholdSlider.Value}%";
     }
 
     private void OnAddFolderClick(object sender, RoutedEventArgs e)
@@ -65,6 +69,14 @@ public partial class SettingsWindow : Window
         {
             _folders.Remove(sel);
         }
+    }
+
+    private void OnScanDuplicatesClick(object sender, RoutedEventArgs e)
+    {
+        ApplyToSettings();
+        ScanDuplicatesRequested = true;
+        DialogResult = true;
+        Close();
     }
 
     private void OnRescanClick(object sender, RoutedEventArgs e)
@@ -96,6 +108,8 @@ public partial class SettingsWindow : Window
             : ClipboardFilterMode.AllApps;
         _settings.AutoRewriteClipboardForQQ = AutoRewriteCheck.IsChecked == true;
         _settings.AutoPasteOnDoubleClick = AutoPasteDoubleClickCheck.IsChecked == true;
+        _settings.SmartDedupEnabled = SmartDedupCheck.IsChecked == true;
+        _settings.SmartDedupThreshold = DedupThresholdSlider.Value;
         _settings.GifPlayback = AlwaysPlayGifCheck.IsChecked == true
             ? GifPlaybackMode.AlwaysPlay
             : GifPlaybackMode.HoverOnly;
