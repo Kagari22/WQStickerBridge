@@ -5,7 +5,7 @@ using System.Text;
 
 namespace WQStickerBridge.Helpers;
 
-internal static class NativeMethods
+public static class NativeMethods
 {
     public const int WM_CLIPBOARDUPDATE = 0x031D;
     public const int WM_HOTKEY = 0x0312;
@@ -20,8 +20,22 @@ internal static class NativeMethods
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWCP_ROUND = 2;
 
+    public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
+
+    public const int WS_MINIMIZEBOX = 0x00020000;
+    public const int WS_THICKFRAME = 0x00040000;
+    public const int WS_SYSMENU = 0x00080000;
+    public const int WS_CAPTION = 0x00C00000;
+    public const int WS_MAXIMIZE = 0x01000000;
+
+    public const int WS_EX_TOPMOST = 0x00000008;
+    public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const int WS_EX_LAYERED = 0x00080000;
+    public const int WS_EX_NOACTIVATE = 0x08000000;
+    public const uint LWA_ALPHA = 0x00000002;
+    public const uint GW_OWNER = 4;
 
     public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
@@ -38,8 +52,10 @@ internal static class NativeMethods
 
     public const int SW_SHOWNOACTIVATE = 4;
     public const int SW_MINIMIZE = 6;
+    public const int SW_RESTORE = 9;
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
@@ -115,6 +131,23 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowEnabled(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetLayeredWindowAttributes(IntPtr hWnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -336,10 +369,16 @@ internal static class NativeMethods
     }
 
     public static (IntPtr Handle, uint Pid, RECT Rect, string Title)? FindMainQQWindow() =>
-        FindMainWindowByProcesses(new[] { "QQ", "TIM" });
+        FindMainWindowByProcesses(
+            new[] { "QQ", "TIM" },
+            preferredTitles: new[] { "QQ", "TIM" },
+            preferredClasses: new[] { "Chrome_WidgetWin_1", "TXGuiFoundation" });
 
     public static (IntPtr Handle, uint Pid, RECT Rect, string Title)? FindMainWeChatWindow() =>
-        FindMainWindowByProcesses(new[] { "Weixin", "WeChat" });
+        FindMainWindowByProcesses(
+            new[] { "Weixin", "WeChat" },
+            preferredTitles: new[] { "微信", "WeChat", "Weixin" },
+            preferredClasses: new[] { "Qt51514QWindowIcon", "WeChatMainWndForPC" });
 
     public static bool IsWindowCloaked(IntPtr hWnd)
     {
@@ -365,24 +404,119 @@ internal static class NativeMethods
         }
     }
 
-    public static (IntPtr Handle, uint Pid, RECT Rect, string Title)? FindMainWindowByProcesses(string[] processNames)
+    public static string GetWindowClassName(IntPtr hWnd)
+    {
+        try
+        {
+            var sb = new StringBuilder(128);
+            int len = GetClassName(hWnd, sb, sb.Capacity);
+            return len > 0 ? sb.ToString() : string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Rejects non-chat helper, popup, message-only, transparent, click-through, and full-screen recording/screenshot overlay windows.
+    /// </summary>
+    public static bool IsDockableAppWindow(IntPtr hWnd, out RECT rect, out string title, out string className, out int style, out int exStyle)
+    {
+        rect = default;
+        title = string.Empty;
+        className = string.Empty;
+        style = 0;
+        exStyle = 0;
+
+        if (!IsWindowVisible(hWnd) || IsIconic(hWnd) || !IsWindowEnabled(hWnd) || IsWindowCloaked(hWnd))
+            return false;
+
+        // Owned popups / tooltips / menus (e.g. WeChat popup panes) are never the main chat window
+        if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero)
+            return false;
+
+        style = GetWindowLong(hWnd, GWL_STYLE);
+        exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+
+        // Exclude tool windows, click-through overlays (e.g. QQ screen recorder border), and non-activatable HUDs
+        if ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0)
+            return false;
+
+        // Exclude invisible/near-transparent layered helper windows
+        if ((exStyle & WS_EX_LAYERED) != 0 &&
+            GetLayeredWindowAttributes(hWnd, out _, out byte alpha, out uint lwaFlags) &&
+            (lwaFlags & LWA_ALPHA) != 0 &&
+            alpha < 200)
+        {
+            return false;
+        }
+
+        className = GetWindowClassName(hWnd);
+        if (string.IsNullOrEmpty(className) ||
+            className.Equals("Chrome_WidgetWin_0", StringComparison.OrdinalIgnoreCase) ||
+            className.Contains("MessageWindow", StringComparison.OrdinalIgnoreCase) ||
+            className.Contains("TrayIcon", StringComparison.OrdinalIgnoreCase) ||
+            className.Contains("ToolSaveBits", StringComparison.OrdinalIgnoreCase) ||
+            className.Equals("CiceroUIWndFrame", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Main chat windows of QQ / TIM / WeChat 3.x / WeChat 4.0 always have a minimize button or resizable frame
+        bool hasStandardAppFrame = (style & WS_MINIMIZEBOX) != 0 ||
+                                   ((style & WS_THICKFRAME) != 0 && (style & WS_SYSMENU) != 0);
+        if (!hasStandardAppFrame)
+            return false;
+
+        if (!GetVisibleWindowRect(hWnd, out rect))
+            return false;
+
+        if (rect.Width < 320 || rect.Height < 260 || rect.Left < -10000)
+            return false;
+
+        // Exclude full-screen borderless topmost overlays (e.g., QQ screenshot/recording region overlay)
+        if ((exStyle & WS_EX_TOPMOST) != 0 && (style & WS_MAXIMIZE) == 0)
+        {
+            var monBounds = System.Windows.Forms.Screen.FromHandle(hWnd).Bounds;
+            if (rect.Width >= monBounds.Width - 16 && rect.Height >= monBounds.Height - 16)
+                return false;
+        }
+
+        int titleLen = GetWindowTextLength(hWnd);
+        if (titleLen <= 0)
+            return false;
+
+        var sb = new StringBuilder(Math.Min(titleLen + 2, 256));
+        GetWindowText(hWnd, sb, sb.Capacity);
+        title = sb.ToString().Trim();
+        return title.Length > 0;
+    }
+
+    public static (IntPtr Handle, uint Pid, RECT Rect, string Title)? FindMainWindowByProcesses(
+        string[] processNames,
+        string[]? preferredTitles = null,
+        string[]? preferredClasses = null)
     {
         (IntPtr Handle, uint Pid, RECT Rect, string Title)? best = null;
-        int bestArea = 0;
+        long bestScore = long.MinValue;
+        IntPtr fgHwnd = GetForegroundWindow();
 
         EnumWindows((hWnd, _) =>
         {
-            if (!IsWindowVisible(hWnd) || IsIconic(hWnd) || IsWindowCloaked(hWnd) || IsToolWindow(hWnd))
+            if (!IsDockableAppWindow(hWnd, out var rect, out var title, out var className, out int style, out int exStyle))
                 return true;
 
             GetWindowThreadProcessId(hWnd, out uint pid);
             if (pid == 0) return true;
 
             string? procName;
+            IntPtr procMainHwnd;
             try
             {
                 using var proc = Process.GetProcessById((int)pid);
                 procName = proc.ProcessName;
+                procMainHwnd = proc.MainWindowHandle;
             }
             catch
             {
@@ -401,20 +535,61 @@ internal static class NativeMethods
             if (!matched)
                 return true;
 
-            if (!GetVisibleWindowRect(hWnd, out var rect))
-                return true;
+            long score = 0;
 
-            if (rect.Width < 320 || rect.Height < 260 || rect.Left < -10000)
-                return true;
+            // Strongly prefer the process's primary main window & known main window titles/classes
+            if (procMainHwnd == hWnd)
+                score += 60_000;
 
-            var sb = new StringBuilder(256);
-            GetWindowText(hWnd, sb, sb.Capacity);
-
-            int area = rect.Width * rect.Height;
-            if (area > bestArea)
+            if (preferredTitles != null)
             {
-                bestArea = area;
-                best = (hWnd, pid, rect, sb.ToString());
+                foreach (var pt in preferredTitles)
+                {
+                    if (title.Equals(pt, StringComparison.OrdinalIgnoreCase))
+                    {
+                        score += 100_000;
+                        break;
+                    }
+                    if (title.Contains(pt, StringComparison.OrdinalIgnoreCase))
+                    {
+                        score += 40_000;
+                        break;
+                    }
+                }
+            }
+
+            if (preferredClasses != null)
+            {
+                foreach (var pc in preferredClasses)
+                {
+                    if (className.Equals(pc, StringComparison.OrdinalIgnoreCase) ||
+                        (pc.Contains("QWindowIcon", StringComparison.OrdinalIgnoreCase) &&
+                         className.Contains("QWindowIcon", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        score += 50_000;
+                        break;
+                    }
+                }
+            }
+
+            if ((style & WS_MINIMIZEBOX) != 0 && (style & WS_THICKFRAME) != 0)
+                score += 30_000;
+
+            if (hWnd == fgHwnd)
+                score += 15_000;
+
+            // Penalize topmost overlays if any slip past the full-screen check
+            if ((exStyle & WS_EX_TOPMOST) != 0)
+                score -= 25_000;
+
+            // Capped area tie-breaker so a giant overlay can never outscore a real chat window
+            long area = Math.Min((long)rect.Width * rect.Height, 2_000_000L);
+            score += area / 100;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = (hWnd, pid, rect, title);
             }
             return true;
         }, IntPtr.Zero);

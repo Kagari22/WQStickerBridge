@@ -21,6 +21,7 @@ internal sealed class QQWindowTrackerService : IDisposable
     private IntPtr _locationHook = IntPtr.Zero;
     private IntPtr _stateHook = IntPtr.Zero;
     private IntPtr _visibilityHook = IntPtr.Zero;
+    private IntPtr _foregroundHook = IntPtr.Zero;
     private NativeMethods.WinEventDelegate? _winEventDelegate;
 
     private NativeMethods.RECT _lastReportedRect;
@@ -29,11 +30,13 @@ internal sealed class QQWindowTrackerService : IDisposable
     private DateTime _suppressRestoreUntilUtc = DateTime.MinValue;
 
     public DockTarget CurrentTarget => _currentTarget;
+    public IntPtr TrackedHwnd => _trackedHwnd;
     public bool IsEnabled => _currentTarget != DockTarget.None;
     public bool IsAttached => _trackedHwnd != IntPtr.Zero && _wasTargetVisible && NativeMethods.IsWindow(_trackedHwnd);
 
     public event Action<DockTarget, IntPtr, NativeMethods.RECT>? TargetBoundsChanged;
-    public event Action<DockTarget, bool>? TargetVisibilityChanged; // true = restored/opened, false = minimized/hidden/closed
+    public event Action<DockTarget, IntPtr, bool>? TargetVisibilityChanged; // true = restored/opened, false = minimized/hidden/closed
+    public event Action<DockTarget, IntPtr>? TargetForegroundActivated;
 
     public QQWindowTrackerService(Dispatcher dispatcher)
     {
@@ -92,7 +95,7 @@ internal sealed class QQWindowTrackerService : IDisposable
 
                 if (!TryAttachAndEmit(forceEmit: true, emitVisibilityTransition: true))
                 {
-                    NotifyVisibilityState(isVisible: false);
+                    NotifyVisibilityState(IntPtr.Zero, isVisible: false);
                 }
                 return;
             }
@@ -102,17 +105,22 @@ internal sealed class QQWindowTrackerService : IDisposable
             {
                 // Keep hooks alive while minimized/hidden in tray so restore fires instantaneously!
                 _hasLastRect = false;
-                // Check if another visible window of the same app is open (e.g. separate chat window)
-                var alt = FindTargetWindow(_currentTarget);
-                if (alt != null && alt.Value.Handle != _trackedHwnd)
+
+                // CRITICAL: If the user minimized our tracked main chat window (IsIconic == true),
+                // stay locked on it so we never get hijacked by a stray overlay/recording/auxiliary window!
+                if (!NativeMethods.IsIconic(_trackedHwnd))
                 {
-                    AttachToWindow(alt.Value.Handle, alt.Value.Pid);
-                    NotifyVisibilityState(isVisible: true);
-                    EmitIfValidAndChanged(_trackedHwnd, alt.Value.Rect, forceEmit: true);
-                    return;
+                    var alt = FindTargetWindow(_currentTarget);
+                    if (alt != null && alt.Value.Handle != _trackedHwnd)
+                    {
+                        AttachToWindow(alt.Value.Handle, alt.Value.Pid);
+                        NotifyVisibilityState(_trackedHwnd, isVisible: true);
+                        EmitIfValidAndChanged(_trackedHwnd, alt.Value.Rect, forceEmit: true);
+                        return;
+                    }
                 }
 
-                NotifyVisibilityState(isVisible: false);
+                NotifyVisibilityState(_trackedHwnd, isVisible: false);
                 return;
             }
 
@@ -121,7 +129,7 @@ internal sealed class QQWindowTrackerService : IDisposable
                 return; // Wait for OS minimize animation to settle
 
             bool justRestored = !_wasTargetVisible;
-            NotifyVisibilityState(isVisible: true);
+            NotifyVisibilityState(_trackedHwnd, isVisible: true);
             EmitIfValidAndChanged(_trackedHwnd, rect, forceEmit: justRestored);
             return;
         }
@@ -140,7 +148,7 @@ internal sealed class QQWindowTrackerService : IDisposable
 
         if (emitVisibilityTransition)
         {
-            NotifyVisibilityState(isVisible: true);
+            NotifyVisibilityState(_trackedHwnd, isVisible: true);
         }
         else
         {
@@ -218,6 +226,16 @@ internal sealed class QQWindowTrackerService : IDisposable
             pid,
             0,
             NativeMethods.WINEVENT_OUTOFCONTEXT);
+
+        // Foreground activation (keeps docked WQ cleanly raised beside QQ/WeChat above maximized windows)
+        _foregroundHook = NativeMethods.SetWinEventHook(
+            NativeMethods.EVENT_SYSTEM_FOREGROUND,
+            NativeMethods.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _winEventDelegate,
+            pid,
+            0,
+            NativeMethods.WINEVENT_OUTOFCONTEXT);
     }
 
     private void DetachHooks()
@@ -236,6 +254,11 @@ internal sealed class QQWindowTrackerService : IDisposable
         {
             NativeMethods.UnhookWinEvent(_visibilityHook);
             _visibilityHook = IntPtr.Zero;
+        }
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            NativeMethods.UnhookWinEvent(_foregroundHook);
+            _foregroundHook = IntPtr.Zero;
         }
     }
 
@@ -257,7 +280,7 @@ internal sealed class QQWindowTrackerService : IDisposable
         {
             _hasLastRect = false;
             _suppressRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(450);
-            NotifyVisibilityState(isVisible: false);
+            NotifyVisibilityState(hwnd, isVisible: false);
             return;
         }
 
@@ -272,8 +295,24 @@ internal sealed class QQWindowTrackerService : IDisposable
             eventType == NativeMethods.EVENT_OBJECT_SHOW)
         {
             _suppressRestoreUntilUtc = DateTime.MinValue;
-            NotifyVisibilityState(isVisible: true);
+            NotifyVisibilityState(hwnd, isVisible: true);
             EmitIfValidAndChanged(hwnd, rect, forceEmit: true);
+            return;
+        }
+
+        if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
+        {
+            if (NativeMethods.GetForegroundWindow() != hwnd)
+                return;
+
+            if (!_wasTargetVisible)
+            {
+                _suppressRestoreUntilUtc = DateTime.MinValue;
+                NotifyVisibilityState(hwnd, isVisible: true);
+                EmitIfValidAndChanged(hwnd, rect, forceEmit: true);
+            }
+
+            NotifyForegroundActivated(hwnd);
             return;
         }
 
@@ -283,7 +322,7 @@ internal sealed class QQWindowTrackerService : IDisposable
         }
     }
 
-    private void NotifyVisibilityState(bool isVisible)
+    private void NotifyVisibilityState(IntPtr hwnd, bool isVisible)
     {
         if (_wasTargetVisible == isVisible)
             return;
@@ -295,14 +334,34 @@ internal sealed class QQWindowTrackerService : IDisposable
 
         if (_dispatcher.CheckAccess())
         {
-            TargetVisibilityChanged?.Invoke(targetSnapshot, isVisible);
+            TargetVisibilityChanged?.Invoke(targetSnapshot, hwnd, isVisible);
         }
         else
         {
             _dispatcher.BeginInvoke(() =>
             {
                 if (_currentTarget == targetSnapshot)
-                    TargetVisibilityChanged?.Invoke(targetSnapshot, isVisible);
+                    TargetVisibilityChanged?.Invoke(targetSnapshot, hwnd, isVisible);
+            });
+        }
+    }
+
+    private void NotifyForegroundActivated(IntPtr hwnd)
+    {
+        var targetSnapshot = _currentTarget;
+        if (targetSnapshot == DockTarget.None || hwnd == IntPtr.Zero)
+            return;
+
+        if (_dispatcher.CheckAccess())
+        {
+            TargetForegroundActivated?.Invoke(targetSnapshot, hwnd);
+        }
+        else
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (_currentTarget == targetSnapshot)
+                    TargetForegroundActivated?.Invoke(targetSnapshot, hwnd);
             });
         }
     }

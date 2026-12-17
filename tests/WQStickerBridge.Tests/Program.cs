@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using ImageMagick;
+using WQStickerBridge.Helpers;
 using WQStickerBridge.Models;
 using WQStickerBridge.Services;
 
@@ -674,6 +675,62 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     var recentFiltered = CommonEmojiCatalog.Filter("最近", "", new[] { "😂", "👍", "🧋" }).Select(e => e.Glyph).ToArray();
     Assert(recentFiltered.SequenceEqual(new[] { "😂", "👍", "🧋" }),
         $"Emoji '最近' filter preserves exact recent order ({string.Join("", recentFiltered)})");
+}
+
+// 26. NativeMethods.FindMainWindowByProcesses: rejects full-screen overlay / non-chat helper windows & picks real app window
+{
+    var staDone = new System.Threading.ManualResetEventSlim(false);
+    IntPtr realHandle = IntPtr.Zero;
+    IntPtr pickedHandle = IntPtr.Zero;
+    bool overlayRejected = false;
+
+    var staThread = new System.Threading.Thread(() =>
+    {
+        using var overlay = new System.Windows.Forms.Form
+        {
+            Text = "",
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.None,
+            ShowInTaskbar = false,
+            TopMost = true,
+            StartPosition = System.Windows.Forms.FormStartPosition.Manual,
+            Bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080),
+            Opacity = 0.05
+        };
+        using var realChat = new System.Windows.Forms.Form
+        {
+            Text = "QQ",
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.Sizable,
+            MinimizeBox = true,
+            StartPosition = System.Windows.Forms.FormStartPosition.Manual,
+            Bounds = new System.Drawing.Rectangle(300, 200, 900, 620)
+        };
+
+        overlay.Show();
+        realChat.Show();
+        System.Windows.Forms.Application.DoEvents();
+
+        realHandle = realChat.Handle;
+        overlayRejected = !NativeMethods.IsDockableAppWindow(overlay.Handle, out _, out _, out _, out _, out _);
+
+        string myProc = System.Diagnostics.Process.GetCurrentProcess().ProcessName;
+        var found = NativeMethods.FindMainWindowByProcesses(new[] { myProc }, preferredTitles: new[] { "QQ" });
+        pickedHandle = found?.Handle ?? IntPtr.Zero;
+
+        realChat.Close();
+        overlay.Close();
+        staDone.Set();
+    });
+    staThread.SetApartmentState(System.Threading.ApartmentState.STA);
+    staThread.Start();
+    staDone.Wait(5000);
+
+    Assert(overlayRejected, "Full-screen borderless topmost overlay window is rejected by IsDockableAppWindow");
+    Assert(pickedHandle == realHandle && realHandle != IntPtr.Zero,
+        $"FindMainWindowByProcesses picks real chat window over full-screen overlay (picked={pickedHandle}, real={realHandle})");
+
+    var liveQQ = NativeMethods.FindMainQQWindow();
+    var liveWX = NativeMethods.FindMainWeChatWindow();
+    Console.WriteLine($"  [Live desktop check] QQ={(liveQQ != null ? $"{liveQQ.Value.Handle} ({liveQQ.Value.Rect.Width}x{liveQQ.Value.Rect.Height})" : "none/minimized")}, WeChat={(liveWX != null ? $"{liveWX.Value.Handle} ({liveWX.Value.Rect.Width}x{liveWX.Value.Rect.Height})" : "none/minimized")}");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

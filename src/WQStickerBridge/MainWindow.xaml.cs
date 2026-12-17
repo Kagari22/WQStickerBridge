@@ -101,6 +101,7 @@ public partial class MainWindow : Window
 
         _qqTracker.TargetBoundsChanged += (target, hwnd, rect) => SnapToTargetRect(target, hwnd, rect);
         _qqTracker.TargetVisibilityChanged += OnDockedTargetVisibilityChanged;
+        _qqTracker.TargetForegroundActivated += OnDockedTargetForegroundActivated;
 
         _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);
         _trayService.GrabStickerRequested += () => Dispatcher.Invoke(() => _ = LaunchScreenCaptureAsync());
@@ -941,7 +942,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnDockedTargetVisibilityChanged(DockTarget target, bool isVisible)
+    private void OnDockedTargetVisibilityChanged(DockTarget target, IntPtr targetHwnd, bool isVisible)
     {
         if (_isCapturingOverlay || _settingsService.Current.DockTarget != target)
             return;
@@ -951,7 +952,8 @@ public partial class MainWindow : Window
         if (!isVisible)
         {
             UpdateDockVisual(waiting: true);
-            if (IsVisible && WindowState != WindowState.Minimized)
+            var myHwnd = new WindowInteropHelper(this).Handle;
+            if (IsVisible && WindowState != WindowState.Minimized && (myHwnd == IntPtr.Zero || !NativeMethods.IsIconic(myHwnd)))
             {
                 MinimizeWindowSafely();
             }
@@ -959,13 +961,28 @@ public partial class MainWindow : Window
         }
         else
         {
-            RestoreWithoutStealingFocus();
+            RestoreWithoutStealingFocus(targetHwnd);
             UpdateDockVisual(waiting: false);
             SetStatus($"吸附的 {appName} 已打开，表情桥同步恢复跟随");
         }
     }
 
-    private void RestoreWithoutStealingFocus()
+    private void OnDockedTargetForegroundActivated(DockTarget target, IntPtr targetHwnd)
+    {
+        if (_isCapturingOverlay || _settingsService.Current.DockTarget != target)
+            return;
+
+        if (!IsVisible)
+            return;
+
+        var myHwnd = new WindowInteropHelper(this).Handle;
+        if (WindowState == WindowState.Minimized || (myHwnd != IntPtr.Zero && NativeMethods.IsIconic(myHwnd)))
+            return;
+
+        RaiseBesideTarget(targetHwnd);
+    }
+
+    private void RestoreWithoutStealingFocus(IntPtr targetHwnd)
     {
         if (!IsVisible)
         {
@@ -978,18 +995,34 @@ public partial class MainWindow : Window
         var myHwnd = new WindowInteropHelper(this).Handle;
         if (myHwnd != IntPtr.Zero)
         {
-            if (WindowState == WindowState.Minimized)
+            if (WindowState == WindowState.Minimized || NativeMethods.IsIconic(myHwnd))
             {
                 NativeMethods.ShowWindow(myHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+
+                // Defensive fallback in case Windows left the window iconic
+                if (NativeMethods.IsIconic(myHwnd))
+                {
+                    NativeMethods.ShowWindow(myHwnd, NativeMethods.SW_RESTORE);
+                    if (targetHwnd != IntPtr.Zero && NativeMethods.IsWindow(targetHwnd))
+                        NativeMethods.SetForegroundWindow(targetHwnd);
+                }
             }
 
-            // Raise Z-order smoothly beside the restored app without stealing keyboard focus
-            IntPtr insertAfter = Topmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_TOP;
-            NativeMethods.SetWindowPos(
-                myHwnd,
-                insertAfter,
-                0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            RaiseBesideTarget(targetHwnd);
+
+            // Re-sync Z-order once more after Windows finishes the target app's taskbar restore animation
+            IntPtr capturedTarget = targetHwnd;
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                await Task.Delay(120);
+                if (!_isCapturingOverlay &&
+                    _settingsService.Current.DockTarget != DockTarget.None &&
+                    IsVisible &&
+                    WindowState != WindowState.Minimized)
+                {
+                    RaiseBesideTarget(capturedTarget != IntPtr.Zero ? capturedTarget : _qqTracker.TrackedHwnd);
+                }
+            });
         }
         else if (WindowState == WindowState.Minimized)
         {
@@ -997,12 +1030,52 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Places WQStickerBridge immediately beside the docked QQ/WeChat window in Z-order (above maximized background
+    /// apps like Chrome) without stealing keyboard focus. Using hWndInsertAfter = targetHwnd is permitted cross-process
+    /// by Windows even when Topmost is OFF, whereas HWND_TOP is silently demoted behind maximized windows.
+    /// </summary>
+    private void RaiseBesideTarget(IntPtr targetHwnd)
+    {
+        if (_isCapturingOverlay || !IsVisible)
+            return;
+
+        var myHwnd = new WindowInteropHelper(this).Handle;
+        if (myHwnd == IntPtr.Zero || NativeMethods.IsIconic(myHwnd))
+            return;
+
+        IntPtr insertAfter;
+        if (Topmost)
+        {
+            insertAfter = NativeMethods.HWND_TOPMOST;
+        }
+        else if (targetHwnd != IntPtr.Zero &&
+                 targetHwnd != myHwnd &&
+                 NativeMethods.IsWindow(targetHwnd) &&
+                 NativeMethods.IsWindowVisible(targetHwnd) &&
+                 !NativeMethods.IsIconic(targetHwnd))
+        {
+            insertAfter = targetHwnd;
+        }
+        else
+        {
+            insertAfter = NativeMethods.HWND_TOP;
+        }
+
+        NativeMethods.SetWindowPos(
+            myHwnd,
+            insertAfter,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+    }
+
     private void SnapToTargetRect(DockTarget target, IntPtr targetHwnd, NativeMethods.RECT targetRect)
     {
         if (_isCapturingOverlay || _settingsService.Current.DockTarget != target)
             return;
 
-        if (!IsVisible || WindowState == WindowState.Minimized)
+        var myHwnd = new WindowInteropHelper(this).Handle;
+        if (!IsVisible || WindowState == WindowState.Minimized || (myHwnd != IntPtr.Zero && NativeMethods.IsIconic(myHwnd)))
             return;
 
         var source = PresentationSource.FromVisual(this);
@@ -1023,9 +1096,22 @@ public partial class MainWindow : Window
         double tgtHeight = tgtBottomRight.Y - tgtTopLeft.Y;
 
         double gap = 4;
-        double targetLeft = (tgtRight + gap + Width <= monBottomRight.X)
-            ? tgtRight + gap
-            : Math.Max(monTopLeft.X, tgtLeft - Width - gap);
+        double targetLeft;
+        if (tgtRight + gap + Width <= monBottomRight.X)
+        {
+            // Preferred: right outside edge of QQ / WeChat
+            targetLeft = tgtRight + gap;
+        }
+        else if (tgtLeft - gap - Width >= monTopLeft.X)
+        {
+            // Fallback when target is near right monitor edge: left outside edge
+            targetLeft = tgtLeft - gap - Width;
+        }
+        else
+        {
+            // Target spans almost full screen width (e.g. maximized): tuck neatly along right edge instead of covering left sidebar at x=0
+            targetLeft = Math.Max(monTopLeft.X, monBottomRight.X - Width - 6);
+        }
 
         double targetTop = Math.Clamp(tgtTop, monTopLeft.Y, Math.Max(monTopLeft.Y, monBottomRight.Y - MinHeight));
         double maxHeight = Math.Max(MinHeight, monBottomRight.Y - targetTop);
