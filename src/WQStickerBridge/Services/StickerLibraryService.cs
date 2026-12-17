@@ -43,11 +43,13 @@ public sealed class StickerLibraryService
     public string RootDirectory => _rootDir;
     public string StickersDirectory => _stickersDir;
 
-    public StickerLibraryService()
+    public StickerLibraryService(string? customRootDir = null)
     {
-        _rootDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WQStickerBridge");
+        _rootDir = string.IsNullOrWhiteSpace(customRootDir)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WQStickerBridge")
+            : customRootDir;
         _stickersDir = Path.Combine(_rootDir, "stickers");
         _thumbsDir = Path.Combine(_rootDir, "thumbs");
         _indexPath = Path.Combine(_rootDir, "library.json");
@@ -85,9 +87,26 @@ public sealed class StickerLibraryService
                 }
             }
 
-            return _itemsById.Values
-                .OrderByDescending(x => x.AddedAt)
-                .ToList();
+            bool needsOrderInit = _itemsById.Values.Any(x => x.SortOrder < 0);
+            List<StickerItem> ordered;
+            if (needsOrderInit)
+            {
+                ordered = _itemsById.Values
+                    .OrderByDescending(x => x.IsFavorite)
+                    .ThenByDescending(x => x.AddedAt)
+                    .ToList();
+                NormalizeSortOrdersUnsafe(ordered);
+                SaveIndexUnsafe();
+            }
+            else
+            {
+                ordered = _itemsById.Values
+                    .OrderBy(x => x.SortOrder)
+                    .ThenByDescending(x => x.AddedAt)
+                    .ToList();
+            }
+
+            return ordered;
         }
         finally
         {
@@ -192,14 +211,17 @@ public sealed class StickerLibraryService
                 FileSize = converted.QQReadyBytes.Length,
                 Source = source,
                 AddedAt = DateTime.Now,
-                LastUsedAt = DateTime.MinValue
+                LastUsedAt = DateTime.MinValue,
+                SortOrder = 0
             };
 
             var fp = await Task.Run(() => StickerSimilarityService.ComputeFromBytes(converted.QQReadyBytes));
             if (fp != null)
                 StickerSimilarityService.ApplyToStickerItem(item, fp);
 
+            ShiftAllSortOrdersDownUnsafe();
             _itemsById[item.Id] = item;
+            NormalizeSortOrdersUnsafe();
             SaveIndexUnsafe();
 
             return new ImportResult { Item = item, IsNew = true };
@@ -382,13 +404,16 @@ public sealed class StickerLibraryService
                 FileSize = converted.QQReadyBytes.Length,
                 Source = prepared.Source,
                 AddedAt = DateTime.Now,
-                LastUsedAt = DateTime.MinValue
+                LastUsedAt = DateTime.MinValue,
+                SortOrder = 0
             };
 
             if (prepared.Fingerprint != null)
                 StickerSimilarityService.ApplyToStickerItem(item, prepared.Fingerprint);
 
+            ShiftAllSortOrdersDownUnsafe();
             _itemsById[item.Id] = item;
+            NormalizeSortOrdersUnsafe();
             SaveIndexUnsafe();
             return new ImportResult { Item = item, IsNew = true };
         }
@@ -437,6 +462,7 @@ public sealed class StickerLibraryService
                 LastUsedAt = existing.LastUsedAt,
                 UseCount = existing.UseCount,
                 IsFavorite = existing.IsFavorite,
+                SortOrder = existing.SortOrder,
                 Tags = existing.Tags
             };
 
@@ -606,6 +632,7 @@ public sealed class StickerLibraryService
         try
         {
             _itemsById.Remove(item.Id);
+            NormalizeSortOrdersUnsafe();
             SaveIndexUnsafe();
             TryDeleteFile(item.FilePath);
             TryDeleteFile(item.ThumbnailPath);
@@ -614,6 +641,108 @@ public sealed class StickerLibraryService
         {
             _lock.Release();
         }
+    }
+
+    public List<StickerItem> MoveToFront(string itemId)
+    {
+        _lock.Wait();
+        try
+        {
+            var ordered = GetOrderedUnsafe();
+            int idx = ordered.FindIndex(x => x.Id.Equals(itemId, StringComparison.OrdinalIgnoreCase));
+            if (idx > 0)
+            {
+                var item = ordered[idx];
+                ordered.RemoveAt(idx);
+                ordered.Insert(0, item);
+                NormalizeSortOrdersUnsafe(ordered);
+                SaveIndexUnsafe();
+            }
+            return ordered;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public List<StickerItem> MoveStep(string itemId, int delta)
+    {
+        _lock.Wait();
+        try
+        {
+            var ordered = GetOrderedUnsafe();
+            int idx = ordered.FindIndex(x => x.Id.Equals(itemId, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                int targetIdx = Math.Clamp(idx + delta, 0, ordered.Count - 1);
+                if (targetIdx != idx)
+                {
+                    var item = ordered[idx];
+                    ordered.RemoveAt(idx);
+                    ordered.Insert(targetIdx, item);
+                    NormalizeSortOrdersUnsafe(ordered);
+                    SaveIndexUnsafe();
+                }
+            }
+            return ordered;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public List<StickerItem> MoveRelativeTo(string draggedId, string targetId, bool placeAfter)
+    {
+        _lock.Wait();
+        try
+        {
+            var ordered = GetOrderedUnsafe();
+            int fromIdx = ordered.FindIndex(x => x.Id.Equals(draggedId, StringComparison.OrdinalIgnoreCase));
+            int toIdx = ordered.FindIndex(x => x.Id.Equals(targetId, StringComparison.OrdinalIgnoreCase));
+            if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx)
+                return ordered;
+
+            var item = ordered[fromIdx];
+            ordered.RemoveAt(fromIdx);
+
+            // Recalculate target index after removal
+            int targetIdx = ordered.FindIndex(x => x.Id.Equals(targetId, StringComparison.OrdinalIgnoreCase));
+            int insertIdx = placeAfter ? targetIdx + 1 : targetIdx;
+            insertIdx = Math.Clamp(insertIdx, 0, ordered.Count);
+
+            ordered.Insert(insertIdx, item);
+            NormalizeSortOrdersUnsafe(ordered);
+            SaveIndexUnsafe();
+            return ordered;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private List<StickerItem> GetOrderedUnsafe() =>
+        _itemsById.Values
+            .OrderBy(x => x.SortOrder < 0 ? int.MaxValue : x.SortOrder)
+            .ThenByDescending(x => x.AddedAt)
+            .ToList();
+
+    private void ShiftAllSortOrdersDownUnsafe()
+    {
+        foreach (var existing in _itemsById.Values)
+        {
+            if (existing.SortOrder >= 0)
+                existing.SortOrder++;
+        }
+    }
+
+    private void NormalizeSortOrdersUnsafe(List<StickerItem>? preOrdered = null)
+    {
+        var list = preOrdered ?? GetOrderedUnsafe();
+        for (int i = 0; i < list.Count; i++)
+            list[i].SortOrder = i;
     }
 
     private void SaveIndexUnsafe()

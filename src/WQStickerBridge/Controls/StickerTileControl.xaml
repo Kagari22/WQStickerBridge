@@ -4,14 +4,22 @@
              xmlns:gif="https://github.com/XamlAnimatedGif/XamlAnimatedGif"
              Margin="4"
              Cursor="Hand"
+             AllowDrop="True"
              MouseEnter="OnTileMouseEnter"
              MouseLeave="OnTileMouseLeave"
              PreviewMouseLeftButtonDown="OnTilePreviewMouseLeftButtonDown"
              PreviewMouseMove="OnTilePreviewMouseMove"
-             PreviewMouseLeftButtonUp="OnTilePreviewMouseLeftButtonUp">
+             PreviewMouseLeftButtonUp="OnTilePreviewMouseLeftButtonUp"
+             DragOver="OnTileDragOver"
+             DragLeave="OnTileDragLeave"
+             Drop="OnTileDrop">
 
     <UserControl.ContextMenu>
         <ContextMenu Background="#1E222B" Foreground="#E8ECF4" BorderBrush="#323946">
+            <MenuItem Header="⬆️ 移到最前" Click="OnMenuMoveToFrontClick" />
+            <MenuItem Header="⬅️ 向前移动" Click="OnMenuMovePrevClick" />
+            <MenuItem Header="➡️ 向后移动" Click="OnMenuMoveNextClick" />
+            <Separator Background="#2F3542" />
             <MenuItem Header="👁️ 用默认看图软件打开" Click="OnMenuOpenViewerClick" />
             <MenuItem Header="📋 复制表情 (QQ动图兼容)" Click="OnMenuCopyClick" />
             <MenuItem x:Name="FavoriteMenuItem" Header="⭐ 收藏 / 取消收藏" Click="OnMenuFavoriteClick" />
@@ -22,7 +30,30 @@
         </ContextMenu>
     </UserControl.ContextMenu>
 
-    <Border x:Name="CardBorder"
+    <Grid>
+        <!-- Left insertion indicator for drag-to-reorder -->
+        <Border x:Name="LeftDropIndicator"
+                Width="3.5"
+                HorizontalAlignment="Left"
+                Margin="-3,4,0,4"
+                CornerRadius="2"
+                Background="#12B7F5"
+                Visibility="Collapsed"
+                Panel.ZIndex="10"
+                IsHitTestVisible="False" />
+
+        <!-- Right insertion indicator for drag-to-reorder -->
+        <Border x:Name="RightDropIndicator"
+                Width="3.5"
+                HorizontalAlignment="Right"
+                Margin="0,4,-3,4"
+                CornerRadius="2"
+                Background="#12B7F5"
+                Visibility="Collapsed"
+                Panel.ZIndex="10"
+                IsHitTestVisible="False" />
+
+        <Border x:Name="CardBorder"
             CornerRadius="12"
             Background="#1D2129"
             BorderBrush="#2A303C"
@@ -107,4 +138,5 @@
             </Border>
         </Grid>
     </Border>
+    </Grid>
 </UserControl>

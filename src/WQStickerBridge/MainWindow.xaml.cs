@@ -288,11 +288,17 @@ public partial class MainWindow : Window
 
         if (TabGif.IsChecked == true)
         {
-            query = query.Where(x => x.IsAnimated);
+            query = query
+                .Where(x => x.IsAnimated)
+                .OrderBy(x => x.SortOrder < 0 ? int.MaxValue : x.SortOrder)
+                .ThenByDescending(x => x.AddedAt);
         }
         else if (TabFav.IsChecked == true)
         {
-            query = query.Where(x => x.IsFavorite);
+            query = query
+                .Where(x => x.IsFavorite)
+                .OrderBy(x => x.SortOrder < 0 ? int.MaxValue : x.SortOrder)
+                .ThenByDescending(x => x.AddedAt);
         }
         else if (TabRecent.IsChecked == true)
         {
@@ -303,7 +309,7 @@ public partial class MainWindow : Window
         else
         {
             query = query
-                .OrderByDescending(x => x.IsFavorite)
+                .OrderBy(x => x.SortOrder < 0 ? int.MaxValue : x.SortOrder)
                 .ThenByDescending(x => x.AddedAt);
         }
 
@@ -324,6 +330,9 @@ public partial class MainWindow : Window
             };
 
             tile.StickerDragged += OnTileDragged;
+            tile.ReorderRequested += OnTileReorderRequested;
+            tile.MoveToFrontRequested += OnTileMoveToFront;
+            tile.MoveStepRequested += OnTileMoveStep;
             tile.OpenViewerRequested += OnTileOpenViewer;
             tile.QuickCopyRequested += OnTileQuickCopy;
             tile.FavoriteToggleRequested += OnTileFavoriteToggle;
@@ -344,6 +353,57 @@ public partial class MainWindow : Window
     {
         _libraryService.RecordUse(item);
         SetStatus($"已拖出 {item.Format} 表情「{item.DisplayName}」");
+    }
+
+    private void OnTileReorderRequested(string draggedId, StickerItem target, bool placeAfter)
+    {
+        var updated = _libraryService.MoveRelativeTo(draggedId, target.Id, placeAfter);
+        _allStickers.Clear();
+        _allStickers.AddRange(updated);
+        RefreshGrid();
+        var moved = _allStickers.FirstOrDefault(x => x.Id.Equals(draggedId, StringComparison.OrdinalIgnoreCase));
+        if (moved != null)
+            SetStatus($"已将表情「{moved.DisplayName}」移至「{target.DisplayName}」{(placeAfter ? "之后" : "之前")}");
+    }
+
+    private void OnTileMoveToFront(StickerItem item)
+    {
+        var updated = _libraryService.MoveToFront(item.Id);
+        _allStickers.Clear();
+        _allStickers.AddRange(updated);
+        RefreshGrid();
+        GridScrollViewer.ScrollToHome();
+        SetStatus($"已将表情「{item.DisplayName}」移到最前");
+    }
+
+    private void OnTileMoveStep(StickerItem item, int delta)
+    {
+        // When viewing a filtered subset (e.g. GIF / Favorite), swap relative to the visible neighbor!
+        var visibleList = StickerWrapPanel.Children
+            .OfType<StickerTileControl>()
+            .Select(t => t.Sticker)
+            .Where(s => s != null)
+            .Cast<StickerItem>()
+            .ToList();
+
+        int visIdx = visibleList.FindIndex(x => x.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
+        List<StickerItem> updated;
+        if (visIdx >= 0 && visIdx + delta >= 0 && visIdx + delta < visibleList.Count)
+        {
+            var neighbor = visibleList[visIdx + delta];
+            updated = _libraryService.MoveRelativeTo(item.Id, neighbor.Id, placeAfter: delta > 0);
+        }
+        else
+        {
+            updated = _libraryService.MoveStep(item.Id, delta);
+        }
+
+        _allStickers.Clear();
+        _allStickers.AddRange(updated);
+        RefreshGrid();
+        SetStatus(delta < 0
+            ? $"已将表情「{item.DisplayName}」向前移动"
+            : $"已将表情「{item.DisplayName}」向后移动");
     }
 
     private void OnTileOpenViewer(StickerItem item)
@@ -938,11 +998,14 @@ public partial class MainWindow : Window
 
             if (choice == DuplicateResolution.KeepExisting)
             {
-                UpsertStickerInMemory(match.ExistingItem, bringToFront: true);
+                var updated = _libraryService.MoveToFront(match.ExistingItem.Id);
+                _allStickers.Clear();
+                _allStickers.AddRange(updated);
                 RefreshGrid();
+                GridScrollViewer.ScrollToHome();
                 if (copyToClipboard)
                     _clipboardService.CopyStickerForQQ(match.ExistingItem, silent: true);
-                SetStatus($"已智能去重：保留已有表情「{match.ExistingItem.DisplayName}」（相似度 {match.SimilarityPercent:F0}%）");
+                SetStatus($"已智能去重：保留已有表情「{match.ExistingItem.DisplayName}」并移到最前（相似度 {match.SimilarityPercent:F0}%）");
                 return;
             }
 

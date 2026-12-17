@@ -10,6 +10,22 @@ public static class DragDropService
 {
     public const string InternalDragFormat = "WQStickerBridge.InternalDrag";
 
+    public static bool LastDragWasInternalReorder { get; set; }
+
+    public static string? GetInternalDraggedStickerId(System.Windows.IDataObject data)
+    {
+        try
+        {
+            return data.GetDataPresent(InternalDragFormat)
+                ? data.GetData(InternalDragFormat) as string
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static bool IsInternalDrag(System.Windows.IDataObject data)
     {
         try
@@ -62,9 +78,10 @@ public static class DragDropService
         byte[] dropEffect = BitConverter.GetBytes((int)System.Windows.DragDropEffects.Copy);
         dataObject.SetData("Preferred DropEffect", new MemoryStream(dropEffect));
 
-        // Internal marker so dropping back into our own window is ignored
+        // Internal marker so dropping inside our own window triggers reorder instead of file re-import
         dataObject.SetData(InternalDragFormat, sticker.Id);
 
+        LastDragWasInternalReorder = false;
         return DragDrop.DoDragDrop(dragSource, dataObject, System.Windows.DragDropEffects.Copy);
     }
 }

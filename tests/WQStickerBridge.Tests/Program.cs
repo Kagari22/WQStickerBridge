@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using ImageMagick;
+using WQStickerBridge.Models;
 using WQStickerBridge.Services;
 
 int passed = 0;
@@ -618,6 +619,46 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
         ? StickerSimilarityService.ComputeSimilarityPercent(fpGifA, fpGifB)
         : 0;
     Assert(simGifPhase >= 88.0, $"Smart dedup phase-shifted animated GIF -> high cross-phase similarity (got {simGifPhase}%)");
+}
+
+// 24. Persistent SortOrder: MoveToFront, MoveStep, MoveRelativeTo & reload persistence
+{
+    string tmpLibDir = Path.Combine(Path.GetTempPath(), "WQStickerBridge_SortTest_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var lib = new StickerLibraryService(tmpLibDir);
+        byte[] MakeSolidPng(System.Drawing.Color c)
+        {
+            using var b = new System.Drawing.Bitmap(32, 32);
+            using var g = System.Drawing.Graphics.FromImage(b);
+            g.Clear(c);
+            return ScreenCaptureHelper.BitmapToPngBytes(b);
+        }
+
+        var a = lib.ImportBytesAsync(MakeSolidPng(System.Drawing.Color.Red), StickerSource.DragDropImport, "A").GetAwaiter().GetResult().Item!;
+        var b = lib.ImportBytesAsync(MakeSolidPng(System.Drawing.Color.Green), StickerSource.DragDropImport, "B").GetAwaiter().GetResult().Item!;
+        var c = lib.ImportBytesAsync(MakeSolidPng(System.Drawing.Color.Blue), StickerSource.DragDropImport, "C").GetAwaiter().GetResult().Item!;
+        // Newly added goes to front: order is [C, B, A]
+        var initOrder = lib.LoadAll().Select(x => x.DisplayName).ToArray();
+        Assert(initOrder.SequenceEqual(new[] { "C", "B", "A" }), $"Initial newest-first order [C,B,A] (got {string.Join(",", initOrder)})");
+
+        // MoveToFront(A) -> [A, C, B]
+        var afterFront = lib.MoveToFront(a.Id).Select(x => x.DisplayName).ToArray();
+        Assert(afterFront.SequenceEqual(new[] { "A", "C", "B" }), $"MoveToFront(A) -> [A,C,B] (got {string.Join(",", afterFront)})");
+
+        // MoveRelativeTo(B before C) -> [A, B, C]
+        var afterRel = lib.MoveRelativeTo(b.Id, c.Id, placeAfter: false).Select(x => x.DisplayName).ToArray();
+        Assert(afterRel.SequenceEqual(new[] { "A", "B", "C" }), $"MoveRelativeTo(B before C) -> [A,B,C] (got {string.Join(",", afterRel)})");
+
+        // MoveStep(A, +1) -> [B, A, C] and verify persistence on fresh reload!
+        lib.MoveStep(a.Id, +1);
+        var reloaded = new StickerLibraryService(tmpLibDir).LoadAll().Select(x => x.DisplayName).ToArray();
+        Assert(reloaded.SequenceEqual(new[] { "B", "A", "C" }), $"MoveStep(A,+1) persisted across reload -> [B,A,C] (got {string.Join(",", reloaded)})");
+    }
+    finally
+    {
+        try { Directory.Delete(tmpLibDir, recursive: true); } catch { }
+    }
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

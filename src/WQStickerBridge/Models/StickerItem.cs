@@ -59,6 +59,8 @@ public class StickerItem : INotifyPropertyChanged
         set { if (_isFavorite != value) { _isFavorite = value; OnPropertyChanged(); } }
     }
 
+    public int SortOrder { get; set; } = -1;
+
     public string Tags
     {
         get => _tags;

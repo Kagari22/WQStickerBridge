@@ -31,6 +31,9 @@ public partial class StickerTileControl : System.Windows.Controls.UserControl
     private MemoryStream? _gifStream;
 
     public event Action<StickerItem>? StickerDragged;
+    public event Action<string, StickerItem, bool>? ReorderRequested; // draggedId, targetSticker, placeAfter
+    public event Action<StickerItem>? MoveToFrontRequested;
+    public event Action<StickerItem, int>? MoveStepRequested;
     public event Action<StickerItem>? OpenViewerRequested;
     public event Action<StickerItem>? QuickCopyRequested;
     public event Action<StickerItem>? FavoriteToggleRequested;
@@ -101,7 +104,7 @@ public partial class StickerTileControl : System.Windows.Controls.UserControl
 
         GifBadge.Visibility = item.IsAnimated ? Visibility.Visible : Visibility.Collapsed;
         CaptionText.Text = string.IsNullOrWhiteSpace(item.DisplayName) ? "按住拖进QQ" : item.DisplayName;
-        ToolTip = $"{item.DisplayName}\n格式: {item.Format} ({item.Width}×{item.Height}) · {item.FileSizeText}\n来源: {item.SourceBadge}\n\n提示: 按住左键直接拖入 QQ 聊天框，双击用默认看图软件打开，右键复制";
+        ToolTip = $"{item.DisplayName}\n格式: {item.Format} ({item.Width}×{item.Height}) · {item.FileSizeText}\n来源: {item.SourceBadge}\n\n提示: 拖出到 QQ 聊天框即可发送；拖到其他表情上可调整顺序；双击看原图；右键可移到最前";
 
         UpdateFavoriteVisual();
         UpdateGifPlayback(IsMouseOver);
@@ -229,7 +232,7 @@ public partial class StickerTileControl : System.Windows.Controls.UserControl
             try
             {
                 var effect = DragDropService.StartDragToQQ(this, Sticker);
-                if (effect != System.Windows.DragDropEffects.None)
+                if (effect != System.Windows.DragDropEffects.None && !DragDropService.LastDragWasInternalReorder)
                 {
                     StickerDragged?.Invoke(Sticker);
                 }
@@ -265,6 +268,73 @@ public partial class StickerTileControl : System.Windows.Controls.UserControl
             FavoriteToggleRequested?.Invoke(Sticker);
             UpdateFavoriteVisual();
         }
+    }
+
+    private void OnTileDragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        if (Sticker == null) return;
+
+        string? draggedId = DragDropService.GetInternalDraggedStickerId(e.Data);
+        if (string.IsNullOrEmpty(draggedId))
+            return; // Let external file drops bubble up to MainWindow!
+
+        e.Handled = true;
+        if (draggedId.Equals(Sticker.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            HideDropIndicators();
+            e.Effects = System.Windows.DragDropEffects.None;
+            return;
+        }
+
+        var pos = e.GetPosition(this);
+        bool after = pos.X >= ActualWidth * 0.5;
+        LeftDropIndicator.Visibility = after ? Visibility.Collapsed : Visibility.Visible;
+        RightDropIndicator.Visibility = after ? Visibility.Visible : Visibility.Collapsed;
+        e.Effects = System.Windows.DragDropEffects.Copy;
+    }
+
+    private void OnTileDragLeave(object sender, System.Windows.DragEventArgs e)
+    {
+        HideDropIndicators();
+    }
+
+    private void OnTileDrop(object sender, System.Windows.DragEventArgs e)
+    {
+        HideDropIndicators();
+        if (Sticker == null) return;
+
+        string? draggedId = DragDropService.GetInternalDraggedStickerId(e.Data);
+        if (string.IsNullOrEmpty(draggedId))
+            return; // External file drop bubbles to MainWindow
+
+        e.Handled = true;
+        if (draggedId.Equals(Sticker.Id, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        bool after = e.GetPosition(this).X >= ActualWidth * 0.5;
+        DragDropService.LastDragWasInternalReorder = true;
+        ReorderRequested?.Invoke(draggedId, Sticker, after);
+    }
+
+    private void HideDropIndicators()
+    {
+        LeftDropIndicator.Visibility = Visibility.Collapsed;
+        RightDropIndicator.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnMenuMoveToFrontClick(object sender, RoutedEventArgs e)
+    {
+        if (Sticker != null) MoveToFrontRequested?.Invoke(Sticker);
+    }
+
+    private void OnMenuMovePrevClick(object sender, RoutedEventArgs e)
+    {
+        if (Sticker != null) MoveStepRequested?.Invoke(Sticker, -1);
+    }
+
+    private void OnMenuMoveNextClick(object sender, RoutedEventArgs e)
+    {
+        if (Sticker != null) MoveStepRequested?.Invoke(Sticker, +1);
     }
 
     private void OnMenuOpenViewerClick(object sender, RoutedEventArgs e)
