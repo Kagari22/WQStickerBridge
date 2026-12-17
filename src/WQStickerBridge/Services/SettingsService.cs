@@ -33,6 +33,7 @@ public sealed class SettingsService
                 if (loaded != null)
                 {
                     loaded.WatchedFolders ??= new();
+                    loaded.RecentEmojis ??= new();
                     return loaded;
                 }
             }

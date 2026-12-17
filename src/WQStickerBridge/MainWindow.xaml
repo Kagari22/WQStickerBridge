@@ -294,10 +294,11 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="TabAll" Content="全部" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" IsChecked="True" Checked="OnFilterChanged" />
-                    <RadioButton x:Name="TabGif" Content="动图" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
-                    <RadioButton x:Name="TabFav" Content="收藏" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
-                    <RadioButton x:Name="TabRecent" Content="常用" Padding="8,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabAll" Content="全部" Padding="7,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" IsChecked="True" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabGif" Content="动图" Padding="7,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabFav" Content="收藏" Padding="7,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabRecent" Content="常用" Padding="7,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
+                    <RadioButton x:Name="TabEmoji" Content="Emoji" Padding="7,4" GroupName="Filter" Style="{StaticResource FilterPillStyle}" Checked="OnFilterChanged" />
                 </StackPanel>
 
                 <Button x:Name="SyncNowBtn"
@@ -305,12 +306,12 @@
                         Background="Transparent"
                         Foreground="#7F8EA4"
                         BorderThickness="0"
-                        FontSize="11.5"
+                        FontSize="12.5"
                         Cursor="Hand"
                         Padding="6,3"
                         ToolTip="重新扫描微信和监控文件夹"
                         Click="OnSyncNowClick">
-                    <TextBlock Text="↻ 同步" />
+                    <TextBlock Text="↻" />
                 </Button>
             </Grid>
 
@@ -430,6 +431,36 @@
                         </StackPanel>
                     </StackPanel>
                 </Border>
+
+                <!-- Common Emoji Picker View (visible when Emoji tab is selected) -->
+                <Grid x:Name="EmojiViewContainer" Visibility="Collapsed" Margin="8,0,8,6">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Emoji Category Chips -->
+                    <ScrollViewer Grid.Row="0"
+                                  HorizontalScrollBarVisibility="Auto"
+                                  VerticalScrollBarVisibility="Disabled"
+                                  Margin="0,0,0,5">
+                        <StackPanel x:Name="EmojiCategoryPanel" Orientation="Horizontal" Margin="0,0,0,4" />
+                    </ScrollViewer>
+
+                    <TextBlock Grid.Row="1"
+                               Text="单击复制 · 拖入 QQ/微信 输入框直发 · 双击自动粘贴"
+                               FontSize="10.5"
+                               Foreground="#7888A0"
+                               Margin="4,0,0,6" />
+
+                    <ScrollViewer x:Name="EmojiScrollViewer"
+                                  Grid.Row="2"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <WrapPanel x:Name="EmojiWrapPanel" Orientation="Horizontal" />
+                    </ScrollViewer>
+                </Grid>
 
                 <!-- Drag-In Overlay (lights up when dragging from WeChat/Explorer into this window) -->
                 <Border x:Name="DropOverlay"

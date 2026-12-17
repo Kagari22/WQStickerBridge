@@ -38,6 +38,7 @@ public class AppSettings
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool DismissedWeChat4Banner { get; set; } = false;
     public List<string> WatchedFolders { get; set; } = new();
+    public List<string> RecentEmojis { get; set; } = new();
 
     public double WindowLeft { get; set; } = double.NaN;
     public double WindowTop { get; set; } = double.NaN;

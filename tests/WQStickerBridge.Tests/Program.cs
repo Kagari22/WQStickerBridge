@@ -661,5 +661,20 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     }
 }
 
+// 25. CommonEmojiCatalog: uniqueness, category filter, Chinese keyword search, recent list
+{
+    int totalEmojis = CommonEmojiCatalog.All.Count;
+    int uniqueGlyphs = CommonEmojiCatalog.All.Select(e => e.Glyph).Distinct(StringComparer.Ordinal).Count();
+    Assert(totalEmojis >= 120 && totalEmojis == uniqueGlyphs,
+        $"CommonEmojiCatalog has {totalEmojis} unique common emojis");
+
+    var milkTea = CommonEmojiCatalog.Filter("全部", "奶茶", Array.Empty<string>()).ToList();
+    Assert(milkTea.Any(e => e.Glyph == "🧋"), $"Emoji Chinese keyword search '奶茶' finds 🧋 (got {milkTea.Count})");
+
+    var recentFiltered = CommonEmojiCatalog.Filter("最近", "", new[] { "😂", "👍", "🧋" }).Select(e => e.Glyph).ToArray();
+    Assert(recentFiltered.SequenceEqual(new[] { "😂", "👍", "🧋" }),
+        $"Emoji '最近' filter preserves exact recent order ({string.Join("", recentFiltered)})");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

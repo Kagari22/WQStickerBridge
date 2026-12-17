@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     private HwndSource? _hwndSource;
     private bool _isExiting;
     private double _normalWidth = 390;
+    private string _selectedEmojiCategory = "全部";
+    private readonly Dictionary<string, System.Windows.Controls.Border> _emojiCategoryChips = new();
 
     public MainWindow()
     {
@@ -57,6 +59,7 @@ public partial class MainWindow : Window
 
         WireEvents();
         ApplySettingsToWindow();
+        BuildEmojiCategoryChips();
         LoadInitialStickers();
         SetupWeChatInfoBanner();
 
@@ -275,6 +278,23 @@ public partial class MainWindow : Window
 
     private void RefreshGrid()
     {
+        bool isEmojiMode = TabEmoji.IsChecked == true;
+        SearchPlaceholder.Text = isEmojiMode
+            ? "搜索 Emoji（如：笑、猫、赞、奶茶）..."
+            : "搜索表情名称 / 标签...";
+
+        if (isEmojiMode)
+        {
+            GridScrollViewer.Visibility = Visibility.Collapsed;
+            EmptyStatePanel.Visibility = Visibility.Collapsed;
+            EmojiViewContainer.Visibility = Visibility.Visible;
+            RefreshEmojiGrid();
+            return;
+        }
+
+        EmojiViewContainer.Visibility = Visibility.Collapsed;
+        GridScrollViewer.Visibility = Visibility.Visible;
+
         IEnumerable<StickerItem> query = _allStickers;
 
         string keyword = SearchBox.Text.Trim();
@@ -404,6 +424,258 @@ public partial class MainWindow : Window
         SetStatus(delta < 0
             ? $"已将表情「{item.DisplayName}」向前移动"
             : $"已将表情「{item.DisplayName}」向后移动");
+    }
+
+    // --- Common Emoji Panel ---
+
+    private void BuildEmojiCategoryChips()
+    {
+        EmojiCategoryPanel.Children.Clear();
+        _emojiCategoryChips.Clear();
+
+        foreach (var cat in CommonEmojiCatalog.Categories)
+        {
+            string capturedCat = cat;
+            var label = new System.Windows.Controls.TextBlock
+            {
+                Text = cat,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var chip = new System.Windows.Controls.Border
+            {
+                Child = label,
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 0, 5, 0),
+                BorderThickness = new Thickness(1),
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+
+            chip.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                _selectedEmojiCategory = capturedCat;
+                UpdateEmojiCategoryVisuals();
+                RefreshEmojiGrid();
+            };
+
+            _emojiCategoryChips[cat] = chip;
+            EmojiCategoryPanel.Children.Add(chip);
+        }
+
+        UpdateEmojiCategoryVisuals();
+    }
+
+    private void UpdateEmojiCategoryVisuals()
+    {
+        foreach (var (cat, chip) in _emojiCategoryChips)
+        {
+            bool active = cat == _selectedEmojiCategory;
+            chip.Background = new SolidColorBrush(active
+                ? System.Windows.Media.Color.FromRgb(22, 54, 48)
+                : System.Windows.Media.Color.FromRgb(27, 32, 41));
+            chip.BorderBrush = new SolidColorBrush(active
+                ? System.Windows.Media.Color.FromRgb(7, 193, 96)
+                : System.Windows.Media.Color.FromRgb(42, 49, 62));
+
+            if (chip.Child is System.Windows.Controls.TextBlock tb)
+            {
+                tb.Foreground = new SolidColorBrush(active
+                    ? System.Windows.Media.Color.FromRgb(145, 246, 194)
+                    : System.Windows.Media.Color.FromRgb(166, 178, 198));
+                tb.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            }
+        }
+    }
+
+    private void RefreshEmojiGrid()
+    {
+        string keyword = SearchBox.Text.Trim();
+        string effectiveCat = (!string.IsNullOrEmpty(keyword) && _selectedEmojiCategory == "最近")
+            ? "全部"
+            : _selectedEmojiCategory;
+
+        var items = CommonEmojiCatalog.Filter(effectiveCat, keyword, _settingsService.Current.RecentEmojis).ToList();
+        EmojiWrapPanel.Children.Clear();
+
+        if (items.Count == 0)
+        {
+            EmojiWrapPanel.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = _selectedEmojiCategory == "最近" && string.IsNullOrEmpty(keyword)
+                    ? "还没有最近使用的 Emoji，点选任意 Emoji 后会自动出现在这里"
+                    : "未找到匹配的 Emoji，换个关键词试试吧",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(130, 144, 166)),
+                Margin = new Thickness(8, 24, 8, 8),
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else
+        {
+            foreach (var entry in items)
+            {
+                EmojiWrapPanel.Children.Add(CreateEmojiTile(entry));
+            }
+        }
+
+        CountText.Text = $"{items.Count} 个 Emoji · Alt+Q";
+    }
+
+    private System.Windows.Controls.Border CreateEmojiTile(EmojiEntry entry)
+    {
+        var glyph = new System.Windows.Controls.TextBlock
+        {
+            Text = entry.Glyph,
+            FontFamily = new System.Windows.Media.FontFamily("Segoe UI Emoji"),
+            FontSize = 22,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var tile = new System.Windows.Controls.Border
+        {
+            Child = glyph,
+            Width = 44,
+            Height = 44,
+            Margin = new Thickness(3),
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(28, 33, 42)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 48, 60)),
+            BorderThickness = new Thickness(1),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = $"{entry.Glyph}  {entry.Name}\n单击复制 · 按住拖入聊天框 · 双击自动粘贴"
+        };
+
+        System.Windows.Point dragStart = default;
+        bool isMouseDown = false;
+        bool didDrag = false;
+
+        tile.MouseEnter += (_, _) =>
+        {
+            tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(38, 46, 60));
+            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(18, 183, 245));
+        };
+
+        tile.MouseLeave += (_, _) =>
+        {
+            isMouseDown = false;
+            tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(28, 33, 42));
+            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 48, 60));
+        };
+
+        tile.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount == 2)
+            {
+                isMouseDown = false;
+                didDrag = false;
+                e.Handled = true;
+                _ = PasteEmojiIntoChatAsync(entry);
+                return;
+            }
+
+            dragStart = e.GetPosition(tile);
+            isMouseDown = true;
+            didDrag = false;
+        };
+
+        tile.PreviewMouseMove += (_, e) =>
+        {
+            if (!isMouseDown || e.LeftButton != MouseButtonState.Pressed)
+                return;
+
+            var cur = e.GetPosition(tile);
+            var diff = cur - dragStart;
+            if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance ||
+                Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance)
+            {
+                isMouseDown = false;
+                didDrag = true;
+
+                var dataObj = new System.Windows.DataObject();
+                dataObj.SetData(System.Windows.DataFormats.UnicodeText, entry.Glyph);
+                dataObj.SetData(System.Windows.DataFormats.Text, entry.Glyph);
+                dataObj.SetData(DragDropService.InternalDragFormat, "emoji:" + entry.Glyph);
+
+                var res = DragDrop.DoDragDrop(tile, dataObj, System.Windows.DragDropEffects.Copy);
+                if (res != System.Windows.DragDropEffects.None)
+                {
+                    RecordRecentEmoji(entry.Glyph);
+                    SetStatus($"已拖出 Emoji {entry.Glyph}（{entry.Name}）");
+                }
+            }
+        };
+
+        tile.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            if (!isMouseDown || didDrag)
+            {
+                isMouseDown = false;
+                return;
+            }
+
+            isMouseDown = false;
+            CopyEmojiToClipboard(entry);
+            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 193, 96));
+        };
+
+        return tile;
+    }
+
+    private void CopyEmojiToClipboard(EmojiEntry entry, bool silent = false)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(entry.Glyph);
+            RecordRecentEmoji(entry.Glyph);
+            if (!silent)
+                SetStatus($"已复制 {entry.Glyph}（{entry.Name}） — 在 QQ/微信按 Ctrl+V 即可粘贴");
+        }
+        catch
+        {
+            if (!silent)
+                SetStatus("复制 Emoji 失败，请重试");
+        }
+    }
+
+    private async Task PasteEmojiIntoChatAsync(EmojiEntry entry)
+    {
+        CopyEmojiToClipboard(entry, silent: true);
+
+        (IntPtr Handle, uint Pid, NativeMethods.RECT Rect, string Title)? target =
+            _settingsService.Current.DockTarget switch
+            {
+                DockTarget.WeChat => NativeMethods.FindMainWeChatWindow() ?? NativeMethods.FindMainQQWindow(),
+                DockTarget.QQ => NativeMethods.FindMainQQWindow() ?? NativeMethods.FindMainWeChatWindow(),
+                _ => NativeMethods.FindMainQQWindow() ?? NativeMethods.FindMainWeChatWindow()
+            };
+
+        if (target == null)
+        {
+            SetStatus($"已复制 {entry.Glyph}（{entry.Name}），未检测到打开的 QQ/微信窗口");
+            return;
+        }
+
+        NativeMethods.SetForegroundWindow(target.Value.Handle);
+        await Task.Delay(110);
+        NativeMethods.SendCtrlV();
+        SetStatus($"已将 {entry.Glyph}（{entry.Name}）粘贴至聊天输入框");
+    }
+
+    private void RecordRecentEmoji(string glyph)
+    {
+        var list = _settingsService.Current.RecentEmojis;
+        list.RemoveAll(g => g == glyph);
+        list.Insert(0, glyph);
+        if (list.Count > 24)
+            list.RemoveRange(24, list.Count - 24);
+        _settingsService.Save();
+
+        if (TabEmoji.IsChecked == true && _selectedEmojiCategory == "最近")
+            RefreshEmojiGrid();
     }
 
     private void OnTileOpenViewer(StickerItem item)
