@@ -94,27 +94,41 @@ class LanSyncEngine(
                 }
             }
 
-            // Reconcile deletion tombstones over LAN too so deleted stickers never resurrect
-            val localDeleted = LinkedHashMap<String, Long>(repository.getDeletedIdsSnapshot())
+            // Reconcile LWW-Element-Set tombstones over LAN too so deleted stickers never resurrect
+            val remoteDelMap = LinkedHashMap<String, Long>()
             val remoteDelObj = manifestJson.optJSONObject("deletedIds")
             if (remoteDelObj != null) {
                 val keys = remoteDelObj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val ts = remoteDelObj.optLong(k, 0L)
-                    if (k.isNotBlank() && ts > 0L) {
-                        val low = k.trim().lowercase()
-                        val cur = localDeleted[low]
-                        if (cur == null || ts > cur) localDeleted[low] = ts
-                    }
+                    if (k.isNotBlank() && ts > 0L) remoteDelMap[k.trim().lowercase()] = ts
+                }
+            }
+            val remoteReaddMap = LinkedHashMap<String, Long>()
+            val remoteReaddObj = manifestJson.optJSONObject("readdedIds")
+            if (remoteReaddObj != null) {
+                val keys = remoteReaddObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val ts = remoteReaddObj.optLong(k, 0L)
+                    if (k.isNotBlank() && ts > 0L) remoteReaddMap[k.trim().lowercase()] = ts
                 }
             }
 
-            // Push local tombstones to PC
-            if (localDeleted.isNotEmpty()) {
+            val (mergedDeleted, mergedReadded) = WebDavSyncEngine.reconcileTombstones(
+                localDeleted = repository.getDeletedIdsSnapshot(),
+                remoteDeleted = remoteDelMap,
+                localReadded = repository.getReaddedIdsSnapshot(),
+                remoteReadded = remoteReaddMap
+            )
+
+            // Push local tombstones & explicit re-adds to PC
+            if (mergedDeleted.isNotEmpty() || mergedReadded.isNotEmpty()) {
                 runCatching {
                     val bodyObj = JSONObject().apply {
-                        put("deletedIds", JSONObject().apply { localDeleted.forEach { (k, v) -> put(k, v) } })
+                        put("deletedIds", JSONObject().apply { mergedDeleted.forEach { (k, v) -> put(k, v) } })
+                        put("readdedIds", JSONObject().apply { mergedReadded.forEach { (k, v) -> put(k, v) } })
                     }
                     val delReq = Request.Builder()
                         .url("${config.baseUrl}/api/deleted")
@@ -126,15 +140,19 @@ class LanSyncEngine(
             }
 
             val preLocal = repository.getSnapshot().associateBy { it.id.lowercase() }
-            for ((id, delTs) in localDeleted.entries.toList()) {
-                val loc = preLocal[id]
-                if (loc != null && delTs >= loc.addedAtEpochMs) {
-                    repository.deleteFromRemoteSync(id, delTs)
+            var deletedCount = 0
+            for ((id, delTs) in mergedDeleted) {
+                if (preLocal.containsKey(id)) {
+                    if (repository.deleteFromRemoteSync(id, delTs)) deletedCount++
                 }
                 remoteById.remove(id)
                 remoteIds.remove(id)
             }
-            repository.mergeDeletedIds(localDeleted)
+            for (id in mergedReadded.keys) {
+                repository.clearDeletedTombstone(id)
+            }
+            repository.mergeDeletedIds(mergedDeleted)
+            repository.mergeReaddedIds(mergedReadded)
 
             val localSnapshot = repository.getSnapshot()
             val localById = localSnapshot.associateBy { it.id.lowercase() }
@@ -235,7 +253,8 @@ class LanSyncEngine(
                 pcDeviceName = pcDevice,
                 downloadedCount = downloaded,
                 uploadedCount = uploaded,
-                skippedCount = skipped
+                skippedCount = skipped,
+                deletedCount = deletedCount
             )
         } catch (e: Exception) {
             SyncSummary(

@@ -176,56 +176,45 @@ class WebDavSyncEngine(
                 }
             }
 
-            // Merge local + remote deletion tombstones (CRDT Last-Write-Wins so deleted stickers NEVER come back!)
-            val mergedDeleted = LinkedHashMap<String, Long>(repository.getDeletedIdsSnapshot())
-            val remoteDelObj = remoteManifest?.optJSONObject("deletedIds")
-            if (remoteDelObj != null) {
-                val keys = remoteDelObj.keys()
-                while (keys.hasNext()) {
-                    val rawKey = keys.next()
-                    val key = rawKey.trim().lowercase()
-                    val ts = remoteDelObj.optLong(rawKey, 0L)
-                    if (key.isNotEmpty() && ts > 0L) {
-                        val cur = mergedDeleted[key]
-                        if (cur == null || ts > cur) mergedDeleted[key] = ts
-                    }
-                }
-            }
+            // Merge local + remote LWW-Element-Set (deletedIds vs explicit readdedIds).
+            // Immune to legacy v1.6/v1.7.0 clients rewriting addedAtUtc=nowIso AND immune to PC/phone clock skew!
+            val remoteDelMap = parseTimestampMap(remoteManifest?.optJSONObject("deletedIds"))
+            val remoteReaddMap = parseTimestampMap(remoteManifest?.optJSONObject("readdedIds"))
+            val (mergedDeleted, mergedReadded) = reconcileTombstones(
+                localDeleted = repository.getDeletedIdsSnapshot(),
+                remoteDeleted = remoteDelMap,
+                localReadded = repository.getReaddedIdsSnapshot(),
+                remoteReadded = remoteReaddMap
+            )
 
             var deletedLocally = 0
             var deletedRemotely = 0
 
-            // Apply tombstones to local items (unless explicitly re-imported locally AFTER deletion)
+            // Apply winning tombstones to local items
             val preLocalById = repository.getSnapshot().associateBy { it.id.lowercase() }
-            for ((id, delTs) in mergedDeleted.entries.toList()) {
-                val localItem = preLocalById[id] ?: continue
-                if (delTs >= localItem.addedAtEpochMs) {
+            for ((id, delTs) in mergedDeleted) {
+                if (preLocalById.containsKey(id)) {
                     if (repository.deleteFromRemoteSync(id, delTs)) deletedLocally++
-                } else {
-                    mergedDeleted.remove(id)
-                    repository.clearDeletedTombstone(id)
                 }
             }
 
-            // Apply tombstones to remote items (remove from cloud instead of re-downloading!)
-            for ((id, delTs) in mergedDeleted.entries.toList()) {
+            // Apply winning tombstones to remote items (remove from cloud instead of re-downloading!)
+            for ((id, _) in mergedDeleted) {
                 val remoteMeta = remoteById[id] ?: continue
-                val remoteAddedMs = parseIsoUtcMs(remoteMeta.optString("addedAtUtc", ""))
-                if (delTs >= remoteAddedMs) {
-                    val format = remoteMeta.optString("format", "PNG")
-                    val fileName = remoteMeta.optString("fileName", "").ifBlank { "$id${formatToExt(format)}" }
-                    val encodedFile = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
-                    deleteRemoteFile("$stickersUrl/$encodedFile", auth)
-                    remoteById.remove(id)
-                    remoteOrderIds.remove(id)
-                    deletedRemotely++
-                } else {
-                    mergedDeleted.remove(id)
-                    repository.clearDeletedTombstone(id)
-                }
+                val format = remoteMeta.optString("format", "PNG")
+                val fileName = remoteMeta.optString("fileName", "").ifBlank { "$id${formatToExt(format)}" }
+                val encodedFile = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+                deleteRemoteFile("$stickersUrl/$encodedFile", auth)
+                remoteById.remove(id)
+                remoteOrderIds.remove(id)
+                deletedRemotely++
             }
 
+            for (id in mergedReadded.keys) {
+                repository.clearDeletedTombstone(id)
+            }
             repository.mergeDeletedIds(mergedDeleted)
+            repository.mergeReaddedIds(mergedReadded)
 
             val localSnapshot = repository.getSnapshot()
             val localById = localSnapshot.associateBy { it.id.lowercase() }
@@ -250,6 +239,7 @@ class WebDavSyncEngine(
                 val encodedFile = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
                 val bytes = downloadBytes("$stickersUrl/$encodedFile", auth)
                 if (bytes != null && bytes.size >= 64) {
+                    val originAddedMs = parseIsoUtcMs(meta.optString("addedAtUtc", ""))
                     repository.importBytes(
                         bytes = bytes,
                         displayName = name,
@@ -259,7 +249,8 @@ class WebDavSyncEngine(
                         forcedIsAnimated = meta.optBoolean("isAnimated", format.equals("GIF", true)),
                         isFavorite = meta.optBoolean("isFavorite", false),
                         sortOrder = meta.optInt("sortOrder", 0),
-                        tags = meta.optString("tags", "")
+                        tags = meta.optString("tags", ""),
+                        forcedAddedAtEpochMs = originAddedMs.takeIf { it > 0L }
                     )
                     downloaded++
                 }
@@ -311,16 +302,44 @@ class WebDavSyncEngine(
                 repository.applyRemoteSortOrder(remoteOrderIds)
             }
 
-            // 6. Save updated manifest.json back to cloud when we uploaded, deleted, or first sync
-            val remoteDelCount = remoteDelObj?.length() ?: 0
-            if (uploaded > 0 || deletedRemotely > 0 || mergedDeleted.size > remoteDelCount || remoteManifest == null) {
+            // 6. Mid-sync race guard: re-check local tombstones in case user deleted a sticker while syncing
+            val finalDeleted = LinkedHashMap(mergedDeleted)
+            val finalReadded = LinkedHashMap(mergedReadded)
+            for ((id, ts) in repository.getDeletedIdsSnapshot()) {
+                val readdTs = finalReadded[id] ?: 0L
+                if (ts >= readdTs) {
+                    val cur = finalDeleted[id]
+                    if (cur == null || ts > cur) finalDeleted[id] = ts
+                    finalReadded.remove(id)
+                    val staleRemote = remoteById.remove(id)
+                    if (staleRemote != null) {
+                        val fmt = staleRemote.optString("format", "PNG")
+                        val fn = staleRemote.optString("fileName", "").ifBlank { "$id${formatToExt(fmt)}" }
+                        val enc = URLEncoder.encode(fn, "UTF-8").replace("+", "%20")
+                        deleteRemoteFile("$stickersUrl/$enc", auth)
+                        deletedRemotely++
+                    }
+                }
+            }
+
+            // Save updated manifest.json back to cloud when we uploaded, deleted, updated tombstones/readds, or first sync
+            val needManifestWrite = uploaded > 0 ||
+                deletedRemotely > 0 ||
+                finalDeleted != remoteDelMap ||
+                finalReadded != remoteReaddMap ||
+                remoteManifest == null
+            if (needManifestWrite) {
                 onProgress(SyncProgress("正在更新云端表情清单...", totalOps, totalOps))
                 val mergedEntries = LinkedHashMap<String, JSONObject>()
-                remoteById.forEach { (k, v) -> mergedEntries[k] = v }
+                remoteById.forEach { (k, v) ->
+                    if (!finalDeleted.containsKey(k)) mergedEntries[k] = v
+                }
 
                 val nowIso = isoUtcNow()
                 repository.getSnapshot().forEach { item ->
-                    mergedEntries[item.id.lowercase()] = JSONObject().apply {
+                    val key = item.id.lowercase()
+                    if (finalDeleted.containsKey(key)) return@forEach
+                    mergedEntries[key] = JSONObject().apply {
                         put("id", item.id)
                         put("fileName", "${item.id}${item.fileExtension}")
                         put("displayName", item.displayName)
@@ -338,15 +357,19 @@ class WebDavSyncEngine(
                 }
 
                 val delJson = JSONObject().apply {
-                    mergedDeleted.forEach { (k, v) -> put(k, v) }
+                    finalDeleted.forEach { (k, v) -> put(k, v) }
+                }
+                val readdJson = JSONObject().apply {
+                    finalReadded.forEach { (k, v) -> put(k, v) }
                 }
 
                 val outManifest = JSONObject().apply {
-                    put("version", 1)
+                    put("version", 2)
                     put("updatedBy", "Android")
                     put("updatedAtUtc", nowIso)
                     put("recentEmojis", JSONArray().apply { finalEmojis.forEach { put(it) } })
                     put("deletedIds", delJson)
+                    put("readdedIds", readdJson)
                     put("stickers", JSONArray().apply { mergedEntries.values.forEach { put(it) } })
                 }
 
@@ -371,7 +394,8 @@ class WebDavSyncEngine(
                 pcDeviceName = "WebDAV 云盘",
                 downloadedCount = downloaded,
                 uploadedCount = uploaded,
-                skippedCount = skipped
+                skippedCount = skipped,
+                deletedCount = deletedLocally + deletedRemotely
             )
         } catch (e: Exception) {
             SyncSummary(
@@ -385,6 +409,69 @@ class WebDavSyncEngine(
 
     companion object {
         private val sharedSyncMutex = Mutex()
+
+        /**
+         * Pure LWW-Element-Set reconciliation between local & remote deletedIds / readdedIds.
+         * A tombstone is ONLY cleared by an explicit re-add event with readdTs > delTs — NEVER by wall-clock
+         * addedAtUtc, making sync 100% immune to legacy clients and PC/phone clock skew.
+         */
+        fun reconcileTombstones(
+            localDeleted: Map<String, Long>,
+            remoteDeleted: Map<String, Long>,
+            localReadded: Map<String, Long>,
+            remoteReadded: Map<String, Long>
+        ): Pair<LinkedHashMap<String, Long>, LinkedHashMap<String, Long>> {
+            val mergedDel = LinkedHashMap<String, Long>()
+            for ((k, v) in localDeleted) {
+                val id = k.trim().lowercase()
+                if (id.isNotEmpty() && v > 0L) mergedDel[id] = v
+            }
+            for ((k, v) in remoteDeleted) {
+                val id = k.trim().lowercase()
+                if (id.isNotEmpty() && v > 0L) {
+                    val cur = mergedDel[id]
+                    if (cur == null || v > cur) mergedDel[id] = v
+                }
+            }
+
+            val mergedReadd = LinkedHashMap<String, Long>()
+            for ((k, v) in localReadded) {
+                val id = k.trim().lowercase()
+                if (id.isNotEmpty() && v > 0L) mergedReadd[id] = v
+            }
+            for ((k, v) in remoteReadded) {
+                val id = k.trim().lowercase()
+                if (id.isNotEmpty() && v > 0L) {
+                    val cur = mergedReadd[id]
+                    if (cur == null || v > cur) mergedReadd[id] = v
+                }
+            }
+
+            val allIds = (mergedDel.keys + mergedReadd.keys).toList()
+            for (id in allIds) {
+                val delTs = mergedDel[id] ?: 0L
+                val readdTs = mergedReadd[id] ?: 0L
+                if (delTs > 0L && delTs >= readdTs) {
+                    mergedReadd.remove(id)
+                } else if (readdTs > delTs) {
+                    mergedDel.remove(id)
+                }
+            }
+            return mergedDel to mergedReadd
+        }
+
+        private fun parseTimestampMap(obj: JSONObject?): LinkedHashMap<String, Long> {
+            val out = LinkedHashMap<String, Long>()
+            if (obj == null) return out
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val key = rawKey.trim().lowercase()
+                val ts = obj.optLong(rawKey, 0L)
+                if (key.isNotEmpty() && ts > 0L) out[key] = ts
+            }
+            return out
+        }
     }
 
     private fun ensureDirectory(dirUrl: String, auth: String): String? {

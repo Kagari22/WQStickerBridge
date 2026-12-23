@@ -283,11 +283,12 @@ public sealed class LanSyncServerService : IDisposable
                     var resp = new
                     {
                         device = Environment.MachineName,
-                        version = "1.7.1",
+                        version = "1.7.2",
                         serverTimeUtc = DateTime.UtcNow,
                         stickerCount = dtos.Count,
                         recentEmojis = _settingsService.Current.RecentEmojis ?? new List<string>(),
                         deletedIds = _libraryService.GetDeletedIdsSnapshot(),
+                        readdedIds = _libraryService.GetReaddedIdsSnapshot(),
                         stickers = dtos
                     };
                     Log($"手机 ({remoteIp}) 拉取表情清单（共 {dtos.Count} 个）");
@@ -430,33 +431,41 @@ public sealed class LanSyncServerService : IDisposable
                     return;
                 }
 
-                // 7. Merge deleted tombstones from Android -> Desktop
+                // 7. Merge deleted/readded LWW-Element-Set tombstones from Android -> Desktop
                 if (req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase) &&
                     path.Equals("/api/deleted", StringComparison.OrdinalIgnoreCase))
                 {
                     var payload = JsonSerializer.Deserialize<DeletedSyncPayload>(req.Body, JsonOpts);
                     int removed = 0;
+                    var localReadded = _libraryService.GetReaddedIdsSnapshot();
+                    if (payload?.ReaddedIds != null && payload.ReaddedIds.Count > 0)
+                    {
+                        _libraryService.MergeReaddedIds(payload.ReaddedIds);
+                        localReadded = _libraryService.GetReaddedIdsSnapshot();
+                    }
                     if (payload?.DeletedIds != null && payload.DeletedIds.Count > 0)
                     {
                         foreach (var (id, delTs) in payload.DeletedIds)
                         {
-                            var existing = _libraryService.GetById(id);
-                            if (existing != null)
+                            string key = id.Trim().ToLowerInvariant();
+                            long readdTs = localReadded.TryGetValue(key, out long r) ? r : 0L;
+                            if (delTs >= readdTs)
                             {
-                                long addedMs = new DateTimeOffset(existing.AddedAt.ToUniversalTime()).ToUnixTimeMilliseconds();
-                                if (delTs >= addedMs && _libraryService.DeleteByIdFromRemoteSync(id, delTs))
+                                if (_libraryService.DeleteByIdFromRemoteSync(key, delTs))
                                     removed++;
-                            }
-                            else
-                            {
-                                _libraryService.MergeDeletedIds(new Dictionary<string, long> { [id] = delTs });
                             }
                         }
                         if (removed > 0)
                             LibraryChangedFromMobile?.Invoke();
                     }
 
-                    await WriteJsonAsync(stream, 200, new { ok = true, removed, deletedIds = _libraryService.GetDeletedIdsSnapshot() }, ct);
+                    await WriteJsonAsync(stream, 200, new
+                    {
+                        ok = true,
+                        removed,
+                        deletedIds = _libraryService.GetDeletedIdsSnapshot(),
+                        readdedIds = _libraryService.GetReaddedIdsSnapshot()
+                    }, ct);
                     return;
                 }
 
@@ -637,6 +646,7 @@ public sealed class LanSyncServerService : IDisposable
     private sealed class DeletedSyncPayload
     {
         public Dictionary<string, long>? DeletedIds { get; set; }
+        public Dictionary<string, long>? ReaddedIds { get; set; }
     }
 
     private static async Task<SimpleHttpRequest?> ReadHttpRequestAsync(NetworkStream stream, CancellationToken ct)

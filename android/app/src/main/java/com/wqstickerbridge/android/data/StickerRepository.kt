@@ -23,11 +23,13 @@ class StickerRepository(private val context: Context) {
     private val thumbsDir = File(context.filesDir, "thumbs").apply { mkdirs() }
     private val indexFile = File(context.filesDir, "library.json")
     private val deletedFile = File(context.filesDir, "deleted.json")
+    private val readdedFile = File(context.filesDir, "readded.json")
     private val prefs = context.getSharedPreferences("wq_bridge_prefs", Context.MODE_PRIVATE)
     private val lock = Any()
 
     private val itemsById = LinkedHashMap<String, StickerItem>()
     private val deletedIds = LinkedHashMap<String, Long>()
+    private val readdedIds = LinkedHashMap<String, Long>()
 
     private val _stickers = MutableStateFlow<List<StickerItem>>(emptyList())
     val stickers: StateFlow<List<StickerItem>> = _stickers.asStateFlow()
@@ -165,7 +167,8 @@ class StickerRepository(private val context: Context) {
         isFavorite: Boolean = false,
         sortOrder: Int = 0,
         tags: String = "",
-        thumbBytes: ByteArray? = null
+        thumbBytes: ByteArray? = null,
+        forcedAddedAtEpochMs: Long? = null
     ): StickerItem? {
         val detected = detectImageFormat(bytes)
         val format = forcedFormat?.uppercase() ?: detected.first
@@ -183,8 +186,13 @@ class StickerRepository(private val context: Context) {
         val thumbFile = File(thumbsDir, "$id.png")
 
         synchronized(lock) {
-            if (source == "local" && deletedIds.remove(id) != null) {
-                saveDeletedUnsafe()
+            if (source == "local") {
+                val prevDel = deletedIds.remove(id)
+                if (prevDel != null) {
+                    readdedIds[id] = maxOf(System.currentTimeMillis(), prevDel + 1L)
+                    saveDeletedUnsafe()
+                    saveReaddedUnsafe()
+                }
             }
 
             val existing = itemsById[id]
@@ -200,6 +208,7 @@ class StickerRepository(private val context: Context) {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 
+            val effectiveAddedMs = forcedAddedAtEpochMs?.takeIf { it > 0L } ?: System.currentTimeMillis()
             val item = StickerItem(
                 id = id,
                 filePath = targetFile.absolutePath,
@@ -213,7 +222,7 @@ class StickerRepository(private val context: Context) {
                 isFavorite = isFavorite,
                 sortOrder = sortOrder,
                 tags = tags,
-                addedAtEpochMs = System.currentTimeMillis(),
+                addedAtEpochMs = effectiveAddedMs,
                 source = source
             )
 
@@ -324,20 +333,55 @@ class StickerRepository(private val context: Context) {
         HashMap(deletedIds)
     }
 
+    fun getReaddedIdsSnapshot(): Map<String, Long> = synchronized(lock) {
+        HashMap(readdedIds)
+    }
+
     fun mergeDeletedIds(incoming: Map<String, Long>) {
         if (incoming.isEmpty()) return
         synchronized(lock) {
-            var changed = false
+            var delChanged = false
+            var readdChanged = false
             for ((rawId, ts) in incoming) {
                 val id = rawId.trim().lowercase()
                 if (id.isEmpty() || ts <= 0L) continue
+                val readdTs = readdedIds[id] ?: 0L
+                if (readdTs > ts) continue
                 val cur = deletedIds[id]
                 if (cur == null || ts > cur) {
                     deletedIds[id] = ts
-                    changed = true
+                    delChanged = true
+                }
+                if (readdedIds.remove(id) != null) {
+                    readdChanged = true
                 }
             }
-            if (changed) saveDeletedUnsafe()
+            if (delChanged) saveDeletedUnsafe()
+            if (readdChanged) saveReaddedUnsafe()
+        }
+    }
+
+    fun mergeReaddedIds(incoming: Map<String, Long>) {
+        if (incoming.isEmpty()) return
+        synchronized(lock) {
+            var readdChanged = false
+            var delChanged = false
+            for ((rawId, ts) in incoming) {
+                val id = rawId.trim().lowercase()
+                if (id.isEmpty() || ts <= 0L) continue
+                val delTs = deletedIds[id] ?: 0L
+                if (delTs >= ts) continue
+                val cur = readdedIds[id]
+                if (cur == null || ts > cur) {
+                    readdedIds[id] = ts
+                    readdChanged = true
+                }
+                if (deletedIds.remove(id) != null) {
+                    delChanged = true
+                }
+            }
+            if (readdChanged) saveReaddedUnsafe()
+            if (delChanged) saveDeletedUnsafe()
         }
     }
 
@@ -356,6 +400,9 @@ class StickerRepository(private val context: Context) {
             deletedIds[key] = deletedAtMs
             saveDeletedUnsafe()
         }
+        if (readdedIds.remove(key) != null) {
+            saveReaddedUnsafe()
+        }
         val removed = itemsById.remove(key) ?: return@synchronized false
         runCatching { File(removed.filePath).delete() }
         if (removed.thumbPath != removed.filePath) {
@@ -368,8 +415,10 @@ class StickerRepository(private val context: Context) {
     fun delete(id: String) {
         synchronized(lock) {
             val key = id.trim().lowercase()
-            deletedIds[key] = System.currentTimeMillis()
+            val prevReadd = readdedIds.remove(key) ?: 0L
+            deletedIds[key] = maxOf(System.currentTimeMillis(), prevReadd + 1L)
             saveDeletedUnsafe()
+            if (prevReadd > 0L) saveReaddedUnsafe()
 
             val removed = itemsById.remove(key) ?: itemsById.remove(id) ?: return
             runCatching { File(removed.filePath).delete() }
@@ -400,6 +449,7 @@ class StickerRepository(private val context: Context) {
         synchronized(lock) {
             itemsById.clear()
             loadDeletedUnsafe()
+            loadReaddedUnsafe()
             if (indexFile.exists()) {
                 runCatching {
                     val arr = JSONArray(indexFile.readText())
@@ -513,6 +563,41 @@ class StickerRepository(private val context: Context) {
             tmp.writeText(obj.toString())
             if (!tmp.renameTo(deletedFile)) {
                 deletedFile.writeText(obj.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun loadReaddedUnsafe() {
+        readdedIds.clear()
+        if (!readdedFile.exists()) return
+        runCatching {
+            val obj = JSONObject(readdedFile.readText())
+            val cutoff = System.currentTimeMillis() - 180L * 24 * 3600 * 1000
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optLong(k, 0L)
+                if (k.isNotBlank() && v >= cutoff) {
+                    readdedIds[k.trim().lowercase()] = v
+                }
+            }
+        }
+    }
+
+    private fun saveReaddedUnsafe() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 180L * 24 * 3600 * 1000
+            val obj = JSONObject()
+            readdedIds.entries
+                .filter { it.value >= cutoff }
+                .sortedByDescending { it.value }
+                .take(5000)
+                .forEach { obj.put(it.key, it.value) }
+            val tmp = File(readdedFile.parentFile, "readded.json.tmp")
+            tmp.writeText(obj.toString())
+            if (!tmp.renameTo(readdedFile)) {
+                readdedFile.writeText(obj.toString())
                 tmp.delete()
             }
         }

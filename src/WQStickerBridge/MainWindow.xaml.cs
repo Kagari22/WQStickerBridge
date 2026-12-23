@@ -154,9 +154,9 @@ public partial class MainWindow : Window
 
         _libraryService.LibraryMutated += () =>
         {
-            // Avoid loop when the mutation itself came from a WebDAV download
-            if (!_webDavSyncService.IsSyncing)
-                _webDavAutoSync.NotifyLocalChange();
+            // CloudSync pull mutations pass raiseMutated:false, so every LibraryMutated event is a genuine
+            // local user mutation (delete, import, rename, favorite, reorder) and MUST always schedule a push!
+            _webDavAutoSync.NotifyLocalChange();
         };
 
         _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);

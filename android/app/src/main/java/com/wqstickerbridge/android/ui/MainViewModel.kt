@@ -133,8 +133,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = webDavSyncEngine.syncIfRemoteChanged(dav, repo, forcePushLocal = false)
             if (res != null && res.success) {
                 _lastSyncSummary.value = res
-                if (res.downloadedCount > 0 || res.uploadedCount > 0) {
-                    _toastMessage.value = "☁️ 自动同步完成：新增下载 ${res.downloadedCount} 个，上传 ${res.uploadedCount} 个"
+                if (res.downloadedCount > 0 || res.uploadedCount > 0 || res.deletedCount > 0) {
+                    val delStr = if (res.deletedCount > 0) " · 同步删除 ${res.deletedCount} 个" else ""
+                    _toastMessage.value = "☁️ 自动同步完成：下载 ${res.downloadedCount} · 上传 ${res.uploadedCount}$delStr"
                 } else if (!silent) {
                     _toastMessage.value = "云端已是最新"
                 }
@@ -150,15 +151,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         debouncedPushJob?.cancel()
         debouncedPushJob = viewModelScope.launch {
             delay(2_500L)
-            if (_isSyncing.value) return@launch
+            // Wait briefly if another sync is currently in-flight instead of dropping the user's deletion/edit!
+            var waits = 0
+            while (_isSyncing.value && waits < 15) {
+                delay(1_000L)
+                waits++
+            }
             val curDav = repo.webDavConfig.value
             if (!repo.autoRealtimeSync.value || !curDav.isConfigured) return@launch
 
             val res = webDavSyncEngine.syncBidirectional(curDav, repo)
             if (res.success) {
                 _lastSyncSummary.value = res
-                if (res.uploadedCount > 0 || res.downloadedCount > 0) {
-                    _toastMessage.value = "☁️ 已自动云同步（上传 ${res.uploadedCount} · 下载 ${res.downloadedCount}）"
+                if (res.uploadedCount > 0 || res.downloadedCount > 0 || res.deletedCount > 0) {
+                    val delStr = if (res.deletedCount > 0) " · 删除 ${res.deletedCount}" else ""
+                    _toastMessage.value = "☁️ 已自动云同步（上传 ${res.uploadedCount} · 下载 ${res.downloadedCount}$delStr）"
                 }
             }
         }
@@ -368,7 +375,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSyncing.value = false
             _syncProgress.value = null
             _toastMessage.value = if (summary.success) {
-                "云同步完成：下载 ${summary.downloadedCount} 个，上传 ${summary.uploadedCount} 个"
+                val delStr = if (summary.deletedCount > 0) "，同步删除 ${summary.deletedCount} 个" else ""
+                "云同步完成：下载 ${summary.downloadedCount} 个，上传 ${summary.uploadedCount} 个$delStr"
             } else {
                 summary.errorMessage ?: "云同步失败"
             }

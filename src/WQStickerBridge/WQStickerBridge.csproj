@@ -10,7 +10,7 @@
     <AssemblyName>WQStickerBridge</AssemblyName>
     <RootNamespace>WQStickerBridge</RootNamespace>
     <Product>WQ表情桥 - 微信到QQ表情拖拽工具</Product>
-    <Version>1.7.1</Version>
+    <Version>1.7.2</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 

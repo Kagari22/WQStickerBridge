@@ -1005,24 +1005,80 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
         var skipResult = davA.SyncIfRemoteChangedAsync(goodCfg).GetAwaiter().GetResult();
         Assert(skipResult == null, "WebDAV SyncIfRemoteChangedAsync skips full sync when remote ETag is unchanged");
 
-        // Regression test: Deleting a sticker on Device A must NOT resurrect on A, and must propagate deletion to Cloud & Device B!
+        // Regression test #1: Deleting a sticker on Device A must NOT resurrect on A, and must propagate deletion to Cloud & Device B!
         var toDelete = libA.GetSnapshotOrdered().First(x => x.DisplayName == "设备A表情");
         libA.Delete(toDelete);
         var syncAfterDelA = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
         Assert(syncAfterDelA.Success && syncAfterDelA.Downloaded == 0 && libA.GetSnapshotOrdered().Count == 1,
             $"Deleted sticker on A does NOT resurrect after WebDAV sync (down={syncAfterDelA.Downloaded}, countA={libA.GetSnapshotOrdered().Count})");
 
+        // Regression test #2 (EXACT BUG REPRO): A legacy v1.7.0 Android client (which ignores deletedIds and stamps addedAtUtc=nowIso)
+        // overwrites cloud manifest.json AND re-uploads the deleted sticker with a FUTURE timestamp (+60s).
+        // Device A (v1.7.2) MUST NOT resurrect it, MUST keep the tombstone, and MUST delete it back off the cloud!
+        {
+            byte[] reuploadedBytes = MakeColoredPng(System.Drawing.Color.Coral);
+            davFiles[$"/dav/WQStickerBridge/stickers/{toDelete.Id}.png"] = reuploadedBytes;
+            string futureIso = DateTime.UtcNow.AddMinutes(5).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            var legacyManifestJson = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                version = 1,
+                updatedBy = "Android",
+                updatedAtUtc = futureIso,
+                recentEmojis = new[] { "😂" },
+                stickers = new object[]
+                {
+                    new
+                    {
+                        id = toDelete.Id,
+                        fileName = $"{toDelete.Id}.png",
+                        displayName = "设备A表情",
+                        format = "PNG",
+                        isAnimated = false,
+                        width = 48,
+                        height = 48,
+                        fileSize = reuploadedBytes.Length,
+                        isFavorite = false,
+                        sortOrder = 0,
+                        tags = "",
+                        useCount = 0,
+                        addedAtUtc = futureIso
+                    }
+                }
+            });
+            davFiles["/dav/WQStickerBridge/manifest.json"] = System.Text.Encoding.UTF8.GetBytes(legacyManifestJson);
+
+            var syncShieldA = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+            Assert(syncShieldA.Success && syncShieldA.Downloaded == 0 &&
+                   !libA.GetSnapshotOrdered().Any(x => x.Id == toDelete.Id) &&
+                   libA.GetDeletedIdsSnapshot().ContainsKey(toDelete.Id) &&
+                   !davFiles.ContainsKey($"/dav/WQStickerBridge/stickers/{toDelete.Id}.png"),
+                $"Legacy v1.7.0 re-upload with future addedAtUtc CANNOT resurrect deleted sticker on A (down={syncShieldA.Downloaded}, del={syncShieldA.Deleted})");
+        }
+
+        // Regression test #3 (Clock skew immunity): Even if Device B's local copy has AddedAt +1 hour in the future,
+        // Device A's deletion tombstone STILL deletes it cleanly on B!
+        var itemOnB = libB.GetSnapshotOrdered().First(x => x.Id == toDelete.Id);
+        itemOnB.AddedAt = DateTime.Now.AddHours(1);
         var syncAfterDelB = davB.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
         Assert(syncAfterDelB.Success && libB.GetSnapshotOrdered().Count == 1 && !libB.GetSnapshotOrdered().Any(x => x.Id == toDelete.Id),
-            $"Deletion tombstone propagates cleanly to Device B (countB={libB.GetSnapshotOrdered().Count})");
+            $"Deletion tombstone propagates cleanly to Device B even under +1h clock skew (countB={libB.GetSnapshotOrdered().Count})");
 
-        // Deliberately re-importing the same sticker AFTER deletion clears tombstone & syncs cleanly!
-        System.Threading.Thread.Sleep(25);
+        // Regression test #4: Deliberately re-importing the same sticker AFTER deletion records causal readdedIds & syncs cleanly!
         libA.ImportBytesAsync(MakeColoredPng(System.Drawing.Color.Coral), StickerSource.DragDropImport, "设备A表情_重新添加").GetAwaiter().GetResult();
         var syncReAddA = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
         var syncReAddB = davB.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
         Assert(syncReAddA.Uploaded == 1 && syncReAddB.Downloaded == 1 && libB.GetSnapshotOrdered().Count == 2,
-            $"Explicit re-import after deletion clears tombstone and syncs to B (countB={libB.GetSnapshotOrdered().Count})");
+            $"Explicit re-import after deletion clears tombstone via causal readdedIds and syncs to B (countB={libB.GetSnapshotOrdered().Count})");
+
+        // Regression test #5: Deleting the re-added sticker a SECOND time on B propagates back to A cleanly!
+        var secondDelOnB = libB.GetSnapshotOrdered().First(x => x.Id == toDelete.Id);
+        libB.Delete(secondDelOnB);
+        var syncDel2B = davB.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        var syncDel2A = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncDel2B.Success && syncDel2A.Success &&
+               !libA.GetSnapshotOrdered().Any(x => x.Id == toDelete.Id) &&
+               !libB.GetSnapshotOrdered().Any(x => x.Id == toDelete.Id),
+            $"Second deletion on B after re-add propagates back to A cleanly (countA={libA.GetSnapshotOrdered().Count}, countB={libB.GetSnapshotOrdered().Count})");
     }
     finally
     {

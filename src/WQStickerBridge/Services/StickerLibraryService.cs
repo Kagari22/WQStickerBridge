@@ -33,9 +33,11 @@ public sealed class StickerLibraryService
     private readonly string _thumbsDir;
     private readonly string _indexPath;
     private readonly string _deletedPath;
+    private readonly string _readdedPath;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, StickerItem> _itemsById = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _deletedIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _readdedIds = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -62,10 +64,12 @@ public sealed class StickerLibraryService
         _thumbsDir = Path.Combine(_rootDir, "thumbs");
         _indexPath = Path.Combine(_rootDir, "library.json");
         _deletedPath = Path.Combine(_rootDir, "deleted.json");
+        _readdedPath = Path.Combine(_rootDir, "readded.json");
 
         Directory.CreateDirectory(_stickersDir);
         Directory.CreateDirectory(_thumbsDir);
         LoadDeletedUnsafe();
+        LoadReaddedUnsafe();
     }
 
     public List<StickerItem> LoadAll()
@@ -75,6 +79,7 @@ public sealed class StickerLibraryService
         {
             _itemsById.Clear();
             LoadDeletedUnsafe();
+            LoadReaddedUnsafe();
             if (File.Exists(_indexPath))
             {
                 try
@@ -167,28 +172,41 @@ public sealed class StickerLibraryService
         byte[] rawBytes,
         StickerSource source,
         string? displayName = null,
-        string? originalPath = null)
+        string? originalPath = null,
+        DateTime? addedAtUtc = null)
     {
         var converted = await Task.Run(() => StickerConverter.ConvertForQQ(rawBytes));
         if (converted == null)
             return new ImportResult();
 
+        bool shouldNotifySync = source != StickerSource.CloudSync;
+        DateTime effectiveAddedAt = addedAtUtc.HasValue && addedAtUtc.Value > DateTime.MinValue.AddYears(1)
+            ? addedAtUtc.Value.ToLocalTime()
+            : DateTime.Now;
+
         await _lock.WaitAsync();
         try
         {
+            string key = converted.Id.Trim().ToLowerInvariant();
+
             // Never resurrect a sticker the user already explicitly deleted during passive WeChat folder rescan!
-            if (source == StickerSource.WeChatAutoSync && _deletedIds.ContainsKey(converted.Id))
+            if (source == StickerSource.WeChatAutoSync && _deletedIds.ContainsKey(key))
             {
                 return new ImportResult();
             }
 
-            // Explicit user re-import / re-capture clears any prior tombstone so it syncs back cleanly
+            // Explicit user re-import / re-capture clears any prior tombstone AND records a causal readd timestamp
+            // strictly greater than the old deletion timestamp (immune to clock skew across devices!)
             if (source != StickerSource.WeChatAutoSync &&
                 source != StickerSource.CloudSync &&
                 source != StickerSource.MobileSync &&
-                _deletedIds.Remove(converted.Id))
+                _deletedIds.TryGetValue(key, out long prevDelTs))
             {
+                _deletedIds.Remove(key);
+                long readdTs = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), prevDelTs + 1);
+                _readdedIds[key] = readdTs;
                 SaveDeletedUnsafe();
+                SaveReaddedUnsafe();
             }
 
             if (_itemsById.TryGetValue(converted.Id, out var existing))
@@ -207,7 +225,7 @@ public sealed class StickerLibraryService
                 if (source == StickerSource.ClipboardCapture || source == StickerSource.DragDropImport)
                 {
                     existing.AddedAt = DateTime.Now;
-                    SaveIndexUnsafe();
+                    SaveIndexUnsafe(raiseMutated: shouldNotifySync);
                 }
 
                 return new ImportResult { Item = existing, IsNew = false };
@@ -236,7 +254,7 @@ public sealed class StickerLibraryService
                 Height = converted.Height,
                 FileSize = converted.QQReadyBytes.Length,
                 Source = source,
-                AddedAt = DateTime.Now,
+                AddedAt = effectiveAddedAt,
                 LastUsedAt = DateTime.MinValue,
                 SortOrder = 0
             };
@@ -248,7 +266,7 @@ public sealed class StickerLibraryService
             ShiftAllSortOrdersDownUnsafe();
             _itemsById[item.Id] = item;
             NormalizeSortOrdersUnsafe();
-            SaveIndexUnsafe();
+            SaveIndexUnsafe(raiseMutated: shouldNotifySync);
 
             return new ImportResult { Item = item, IsNew = true };
         }
@@ -399,19 +417,23 @@ public sealed class StickerLibraryService
         await _lock.WaitAsync();
         try
         {
+            string key = converted.Id.Trim().ToLowerInvariant();
             // Never resurrect a sticker the user already explicitly deleted during passive WeChat folder rescan!
-            if (src == StickerSource.WeChatAutoSync && _deletedIds.ContainsKey(converted.Id))
+            if (src == StickerSource.WeChatAutoSync && _deletedIds.ContainsKey(key))
             {
                 return new ImportResult();
             }
 
-            // Explicit user re-import / re-capture clears any prior tombstone so it syncs back cleanly
+            // Explicit user re-import / re-capture clears any prior tombstone AND records causal re-add timestamp
             if (src != StickerSource.WeChatAutoSync &&
                 src != StickerSource.CloudSync &&
                 src != StickerSource.MobileSync &&
-                _deletedIds.Remove(converted.Id))
+                _deletedIds.TryGetValue(key, out long prevDelTs))
             {
+                _deletedIds.Remove(key);
+                _readdedIds[key] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), prevDelTs + 1);
                 SaveDeletedUnsafe();
+                SaveReaddedUnsafe();
             }
 
             if (_itemsById.TryGetValue(converted.Id, out var existing))
@@ -486,12 +508,21 @@ public sealed class StickerLibraryService
             await File.WriteAllBytesAsync(newThumb, converted.ThumbnailPngBytes);
 
             _itemsById.Remove(oldId);
-            if (!string.Equals(oldId, converted.Id, StringComparison.OrdinalIgnoreCase))
+            string oldKey = oldId.Trim().ToLowerInvariant();
+            string newKey = converted.Id.Trim().ToLowerInvariant();
+            if (!string.Equals(oldKey, newKey, StringComparison.OrdinalIgnoreCase))
             {
-                _deletedIds[oldId.ToLowerInvariant()] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long prevReadd = _readdedIds.TryGetValue(oldKey, out long r) ? r : 0L;
+                _deletedIds[oldKey] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), prevReadd + 1);
+                _readdedIds.Remove(oldKey);
             }
-            _deletedIds.Remove(converted.Id);
+            if (_deletedIds.TryGetValue(newKey, out long prevNewDel))
+            {
+                _deletedIds.Remove(newKey);
+                _readdedIds[newKey] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), prevNewDel + 1);
+            }
             SaveDeletedUnsafe();
+            SaveReaddedUnsafe();
 
             var replacement = new StickerItem
             {
@@ -685,7 +716,7 @@ public sealed class StickerLibraryService
         }
     }
 
-    public void SetFavorite(StickerItem item, bool isFavorite)
+    public void SetFavorite(StickerItem item, bool isFavorite, bool raiseMutated = true)
     {
         _lock.Wait();
         try
@@ -693,7 +724,7 @@ public sealed class StickerLibraryService
             if (item.IsFavorite != isFavorite)
             {
                 item.IsFavorite = isFavorite;
-                SaveIndexUnsafe();
+                SaveIndexUnsafe(raiseMutated);
             }
         }
         finally
@@ -702,15 +733,25 @@ public sealed class StickerLibraryService
         }
     }
 
-    public void UpdateMetadata(StickerItem item, string newName, string newTags)
+    public void UpdateMetadata(StickerItem item, string newName, string newTags, bool raiseMutated = true)
     {
         _lock.Wait();
         try
         {
-            if (!string.IsNullOrWhiteSpace(newName))
+            bool changed = false;
+            if (!string.IsNullOrWhiteSpace(newName) && !string.Equals(item.DisplayName, newName.Trim(), StringComparison.Ordinal))
+            {
                 item.DisplayName = newName.Trim();
-            item.Tags = newTags?.Trim() ?? string.Empty;
-            SaveIndexUnsafe();
+                changed = true;
+            }
+            string cleanTags = newTags?.Trim() ?? string.Empty;
+            if (!string.Equals(item.Tags, cleanTags, StringComparison.Ordinal))
+            {
+                item.Tags = cleanTags;
+                changed = true;
+            }
+            if (changed)
+                SaveIndexUnsafe(raiseMutated);
         }
         finally
         {
@@ -731,24 +772,74 @@ public sealed class StickerLibraryService
         }
     }
 
+    public Dictionary<string, long> GetReaddedIdsSnapshot()
+    {
+        _lock.Wait();
+        try
+        {
+            return new Dictionary<string, long>(_readdedIds, StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public void MergeDeletedIds(IReadOnlyDictionary<string, long> incoming)
     {
         if (incoming == null || incoming.Count == 0) return;
         _lock.Wait();
         try
         {
-            bool changed = false;
+            bool delChanged = false;
+            bool readdChanged = false;
             foreach (var (id, ts) in incoming)
             {
                 if (string.IsNullOrWhiteSpace(id) || ts <= 0) continue;
                 string key = id.Trim().ToLowerInvariant();
+                if (_readdedIds.TryGetValue(key, out long readdTs) && readdTs > ts)
+                    continue;
                 if (!_deletedIds.TryGetValue(key, out long cur) || ts > cur)
                 {
                     _deletedIds[key] = ts;
-                    changed = true;
+                    delChanged = true;
                 }
+                if (_readdedIds.Remove(key))
+                    readdChanged = true;
             }
-            if (changed) SaveDeletedUnsafe();
+            if (delChanged) SaveDeletedUnsafe();
+            if (readdChanged) SaveReaddedUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void MergeReaddedIds(IReadOnlyDictionary<string, long> incoming)
+    {
+        if (incoming == null || incoming.Count == 0) return;
+        _lock.Wait();
+        try
+        {
+            bool readdChanged = false;
+            bool delChanged = false;
+            foreach (var (id, ts) in incoming)
+            {
+                if (string.IsNullOrWhiteSpace(id) || ts <= 0) continue;
+                string key = id.Trim().ToLowerInvariant();
+                if (_deletedIds.TryGetValue(key, out long delTs) && delTs >= ts)
+                    continue;
+                if (!_readdedIds.TryGetValue(key, out long cur) || ts > cur)
+                {
+                    _readdedIds[key] = ts;
+                    readdChanged = true;
+                }
+                if (_deletedIds.Remove(key))
+                    delChanged = true;
+            }
+            if (readdChanged) SaveReaddedUnsafe();
+            if (delChanged) SaveDeletedUnsafe();
         }
         finally
         {
@@ -783,6 +874,8 @@ public sealed class StickerLibraryService
                 _deletedIds[key] = deletedAtUtcMs;
                 SaveDeletedUnsafe();
             }
+            if (_readdedIds.Remove(key))
+                SaveReaddedUnsafe();
 
             if (!_itemsById.TryGetValue(key, out var item))
                 return false;
@@ -805,8 +898,12 @@ public sealed class StickerLibraryService
         _lock.Wait();
         try
         {
-            _deletedIds[item.Id.Trim().ToLowerInvariant()] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string key = item.Id.Trim().ToLowerInvariant();
+            long prevReadd = _readdedIds.TryGetValue(key, out long r) ? r : 0L;
+            _deletedIds[key] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), prevReadd + 1);
             SaveDeletedUnsafe();
+            if (_readdedIds.Remove(key))
+                SaveReaddedUnsafe();
 
             _itemsById.Remove(item.Id);
             NormalizeSortOrdersUnsafe();
@@ -972,6 +1069,42 @@ public sealed class StickerLibraryService
             string tmp = _deletedPath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(pruned, JsonOptions));
             File.Move(tmp, _deletedPath, overwrite: true);
+        }
+        catch { }
+    }
+
+    private void LoadReaddedUnsafe()
+    {
+        _readdedIds.Clear();
+        if (!File.Exists(_readdedPath)) return;
+        try
+        {
+            var dict = JsonSerializer.Deserialize<Dictionary<string, long>>(File.ReadAllText(_readdedPath), JsonOptions);
+            if (dict == null) return;
+            long cutoff = DateTimeOffset.UtcNow.AddDays(-180).ToUnixTimeMilliseconds();
+            foreach (var (k, v) in dict)
+            {
+                if (!string.IsNullOrWhiteSpace(k) && v >= cutoff)
+                    _readdedIds[k.Trim().ToLowerInvariant()] = v;
+            }
+        }
+        catch { }
+    }
+
+    private void SaveReaddedUnsafe()
+    {
+        try
+        {
+            long cutoff = DateTimeOffset.UtcNow.AddDays(-180).ToUnixTimeMilliseconds();
+            var pruned = _readdedIds
+                .Where(kv => kv.Value >= cutoff)
+                .OrderByDescending(kv => kv.Value)
+                .Take(5000)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+
+            string tmp = _readdedPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(pruned, JsonOptions));
+            File.Move(tmp, _readdedPath, overwrite: true);
         }
         catch { }
     }

@@ -5,6 +5,7 @@ import com.wqstickerbridge.android.data.PairingQrParser
 import com.wqstickerbridge.android.data.QrParseResult
 import com.wqstickerbridge.android.data.StickerRepository
 import com.wqstickerbridge.android.data.WebDavConfig
+import com.wqstickerbridge.android.data.WebDavSyncEngine
 import com.wqstickerbridge.android.update.AppUpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,5 +100,38 @@ class AndroidCoreTest {
         assertNotNull(parsed)
         assertEquals("1.8.0", parsed!!.versionName)
         assertEquals("https://github.com/a.apk", parsed.apkDownloadUrl)
+    }
+
+    @Test
+    fun lwwTombstones_resistLegacyReuploadAndSupportReaddCycle() {
+        // 1) Local delete survives legacy remote manifest with empty deletedIds/readdedIds
+        val (del1, readd1) = WebDavSyncEngine.reconcileTombstones(
+            localDeleted = mapOf("abc123" to 1000L),
+            remoteDeleted = emptyMap(),
+            localReadded = emptyMap(),
+            remoteReadded = emptyMap()
+        )
+        assertEquals(1000L, del1["abc123"])
+        assertFalse(readd1.containsKey("abc123"))
+
+        // 2) Explicit causal re-add (ts > delTs) clears tombstone
+        val (del2, readd2) = WebDavSyncEngine.reconcileTombstones(
+            localDeleted = mapOf("abc123" to 1000L),
+            remoteDeleted = emptyMap(),
+            localReadded = emptyMap(),
+            remoteReadded = mapOf("abc123" to 1001L)
+        )
+        assertFalse(del2.containsKey("abc123"))
+        assertEquals(1001L, readd2["abc123"])
+
+        // 3) Second deletion (ts >= readdTs) wins again
+        val (del3, readd3) = WebDavSyncEngine.reconcileTombstones(
+            localDeleted = emptyMap(),
+            remoteDeleted = mapOf("abc123" to 1002L),
+            localReadded = mapOf("abc123" to 1001L),
+            remoteReadded = emptyMap()
+        )
+        assertEquals(1002L, del3["abc123"])
+        assertFalse(readd3.containsKey("abc123"))
     }
 }

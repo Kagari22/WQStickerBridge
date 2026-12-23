@@ -105,6 +105,7 @@ data class SyncSummary(
     val downloadedCount: Int = 0,
     val uploadedCount: Int = 0,
     val skippedCount: Int = 0,
+    val deletedCount: Int = 0,
     val errorMessage: String? = null
 )
 

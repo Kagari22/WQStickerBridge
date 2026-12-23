@@ -232,8 +232,14 @@ public sealed class WebDavSyncService
                 }
             }
 
-            // Merge local + remote deletion tombstones (CRDT Last-Write-Wins so deleted stickers NEVER resurrect!)
+            // Merge local + remote LWW-Element-Set sets (deletedIds vs explicit readdedIds).
+            // CRITICAL: A deletion tombstone is ONLY overridden by an explicit re-add event (readdedIds[id] > delTs),
+            // NEVER by a sticker's AddedAtUtc wall-clock timestamp! This makes deletion 100% immune to:
+            //   1) Legacy v1.6/v1.7.0 clients re-uploading deleted stickers with addedAtUtc=nowIso and no deletedIds
+            //   2) Cross-device clock skew between Windows PC and Android
             var localDeleted = _libraryService.GetDeletedIdsSnapshot();
+            var localReadded = _libraryService.GetReaddedIdsSnapshot();
+
             var mergedDeleted = new Dictionary<string, long>(localDeleted, StringComparer.OrdinalIgnoreCase);
             if (remoteManifest?.DeletedIds != null)
             {
@@ -246,58 +252,67 @@ public sealed class WebDavSyncService
                 }
             }
 
+            var mergedReadded = new Dictionary<string, long>(localReadded, StringComparer.OrdinalIgnoreCase);
+            if (remoteManifest?.ReaddedIds != null)
+            {
+                foreach (var (id, ts) in remoteManifest.ReaddedIds)
+                {
+                    if (string.IsNullOrWhiteSpace(id) || ts <= 0) continue;
+                    string key = id.Trim().ToLowerInvariant();
+                    if (!mergedReadded.TryGetValue(key, out long cur) || ts > cur)
+                        mergedReadded[key] = ts;
+                }
+            }
+
+            var allTrackedIds = mergedDeleted.Keys.Union(mergedReadded.Keys, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (string id in allTrackedIds)
+            {
+                long delTs = mergedDeleted.TryGetValue(id, out long d) ? d : 0L;
+                long readdTs = mergedReadded.TryGetValue(id, out long r) ? r : 0L;
+                if (delTs > 0 && delTs >= readdTs)
+                {
+                    mergedReadded.Remove(id);
+                }
+                else if (readdTs > delTs)
+                {
+                    mergedDeleted.Remove(id);
+                    _libraryService.ClearDeletedTombstone(id);
+                }
+            }
+
             var localList = _libraryService.GetSnapshotOrdered();
             var localById = localList.ToDictionary(x => x.Id.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
 
             int deletedLocally = 0;
             int deletedRemotely = 0;
 
-            // Apply remote tombstones to local items (unless local item was deliberately re-added AFTER deletion)
-            foreach (var (id, delTs) in mergedDeleted.ToList())
+            // Apply winning tombstones to local items
+            foreach (var (id, delTs) in mergedDeleted)
             {
-                if (localById.TryGetValue(id, out var localItem))
+                if (localById.ContainsKey(id))
                 {
-                    long localAddedMs = new DateTimeOffset(localItem.AddedAt.ToUniversalTime()).ToUnixTimeMilliseconds();
-                    if (delTs >= localAddedMs)
-                    {
-                        if (_libraryService.DeleteByIdFromRemoteSync(id, delTs))
-                            deletedLocally++;
-                        localById.Remove(id);
-                    }
-                    else
-                    {
-                        // User explicitly re-added this sticker AFTER it was deleted -> clear tombstone!
-                        mergedDeleted.Remove(id);
-                        _libraryService.ClearDeletedTombstone(id);
-                    }
+                    if (_libraryService.DeleteByIdFromRemoteSync(id, delTs))
+                        deletedLocally++;
+                    localById.Remove(id);
                 }
             }
 
-            // Apply local/merged tombstones to remote items (remove from cloud instead of downloading back!)
-            foreach (var (id, delTs) in mergedDeleted.ToList())
+            // Apply winning tombstones to remote items (remove from cloud instead of downloading back!)
+            foreach (var (id, _) in mergedDeleted)
             {
                 if (remoteById.TryGetValue(id, out var remoteItem))
                 {
-                    long remoteAddedMs = new DateTimeOffset(remoteItem.AddedAtUtc).ToUnixTimeMilliseconds();
-                    if (delTs >= remoteAddedMs)
-                    {
-                        string fileName = !string.IsNullOrWhiteSpace(remoteItem.FileName)
-                            ? remoteItem.FileName
-                            : $"{remoteItem.Id}{FormatToExt(remoteItem.Format)}";
-                        await DeleteRemoteFileAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", ct);
-                        remoteById.Remove(id);
-                        deletedRemotely++;
-                    }
-                    else
-                    {
-                        // Re-added on another device AFTER our local deletion -> clear tombstone so we download it!
-                        mergedDeleted.Remove(id);
-                        _libraryService.ClearDeletedTombstone(id);
-                    }
+                    string fileName = !string.IsNullOrWhiteSpace(remoteItem.FileName)
+                        ? remoteItem.FileName
+                        : $"{remoteItem.Id}{FormatToExt(remoteItem.Format)}";
+                    await DeleteRemoteFileAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", ct);
+                    remoteById.Remove(id);
+                    deletedRemotely++;
                 }
             }
 
             _libraryService.MergeDeletedIds(mergedDeleted);
+            _libraryService.MergeReaddedIds(mergedReadded);
 
             localList = _libraryService.GetSnapshotOrdered();
             localById = localList.ToDictionary(x => x.Id.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
@@ -327,14 +342,15 @@ public sealed class WebDavSyncService
                     bytes,
                     StickerSource.CloudSync,
                     displayName: r.DisplayName,
-                    originalPath: "webdav_sync");
+                    originalPath: "webdav_sync",
+                    addedAtUtc: r.AddedAtUtc);
 
                 if (importRes.Success && importRes.Item != null)
                 {
                     if (!string.IsNullOrWhiteSpace(r.Tags) || !string.IsNullOrWhiteSpace(r.DisplayName))
-                        _libraryService.UpdateMetadata(importRes.Item, r.DisplayName, r.Tags);
+                        _libraryService.UpdateMetadata(importRes.Item, r.DisplayName, r.Tags, raiseMutated: false);
                     if (r.IsFavorite)
-                        _libraryService.SetFavorite(importRes.Item, true);
+                        _libraryService.SetFavorite(importRes.Item, true, raiseMutated: false);
 
                     localById[importRes.Item.Id] = importRes.Item;
                     downloaded++;
@@ -348,9 +364,9 @@ public sealed class WebDavSyncService
                 {
                     skipped++;
                     if (r.IsFavorite && !localItem.IsFavorite)
-                        _libraryService.SetFavorite(localItem, true);
+                        _libraryService.SetFavorite(localItem, true, raiseMutated: false);
                     if (string.IsNullOrWhiteSpace(localItem.Tags) && !string.IsNullOrWhiteSpace(r.Tags))
-                        _libraryService.UpdateMetadata(localItem, localItem.DisplayName, r.Tags);
+                        _libraryService.UpdateMetadata(localItem, localItem.DisplayName, r.Tags, raiseMutated: false);
                 }
             }
 
@@ -394,15 +410,41 @@ public sealed class WebDavSyncService
             _settingsService.Save();
 
             // 6. Write merged manifest.json back to cloud
+            // Mid-sync race guard: re-check local tombstones in case user deleted a sticker while step 2/4 ran!
             onProgress?.Invoke("正在更新云端表情清单...", totalOps, totalOps);
+            foreach (var (id, ts) in _libraryService.GetDeletedIdsSnapshot())
+            {
+                long readdTs = mergedReadded.TryGetValue(id, out long r) ? r : 0L;
+                if (ts >= readdTs)
+                {
+                    if (!mergedDeleted.TryGetValue(id, out long cur) || ts > cur)
+                        mergedDeleted[id] = ts;
+                    mergedReadded.Remove(id);
+                    if (remoteById.TryGetValue(id, out var staleRemote))
+                    {
+                        string fn = !string.IsNullOrWhiteSpace(staleRemote.FileName)
+                            ? staleRemote.FileName
+                            : $"{staleRemote.Id}{FormatToExt(staleRemote.Format)}";
+                        await DeleteRemoteFileAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fn)}", ct);
+                        remoteById.Remove(id);
+                        deletedRemotely++;
+                    }
+                }
+            }
+
             var finalLocal = _libraryService.GetSnapshotOrdered();
             var mergedEntries = new Dictionary<string, CloudStickerEntry>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var r in remoteById.Values)
-                mergedEntries[r.Id] = r;
+            {
+                if (!mergedDeleted.ContainsKey(r.Id))
+                    mergedEntries[r.Id] = r;
+            }
 
             foreach (var l in finalLocal)
             {
+                if (mergedDeleted.ContainsKey(l.Id))
+                    continue;
                 string ext = FormatToExt(l.Format);
                 mergedEntries[l.Id] = new CloudStickerEntry
                 {
@@ -424,11 +466,12 @@ public sealed class WebDavSyncService
 
             var outManifest = new CloudManifest
             {
-                Version = 1,
+                Version = 2,
                 UpdatedBy = Environment.MachineName,
                 UpdatedAtUtc = DateTime.UtcNow,
                 RecentEmojis = mergedEmojis,
                 DeletedIds = mergedDeleted,
+                ReaddedIds = mergedReadded,
                 Stickers = mergedEntries.Values.OrderBy(x => x.SortOrder).ThenByDescending(x => x.AddedAtUtc).ToList()
             };
 
@@ -586,11 +629,12 @@ public sealed class WebDavSyncService
 
     private sealed class CloudManifest
     {
-        public int Version { get; set; } = 1;
+        public int Version { get; set; } = 2;
         public string UpdatedBy { get; set; } = string.Empty;
         public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
         public List<string> RecentEmojis { get; set; } = new();
         public Dictionary<string, long> DeletedIds { get; set; } = new();
+        public Dictionary<string, long> ReaddedIds { get; set; } = new();
         public List<CloudStickerEntry> Stickers { get; set; } = new();
     }
 
