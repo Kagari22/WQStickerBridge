@@ -176,6 +176,57 @@ class WebDavSyncEngine(
                 }
             }
 
+            // Merge local + remote deletion tombstones (CRDT Last-Write-Wins so deleted stickers NEVER come back!)
+            val mergedDeleted = LinkedHashMap<String, Long>(repository.getDeletedIdsSnapshot())
+            val remoteDelObj = remoteManifest?.optJSONObject("deletedIds")
+            if (remoteDelObj != null) {
+                val keys = remoteDelObj.keys()
+                while (keys.hasNext()) {
+                    val rawKey = keys.next()
+                    val key = rawKey.trim().lowercase()
+                    val ts = remoteDelObj.optLong(rawKey, 0L)
+                    if (key.isNotEmpty() && ts > 0L) {
+                        val cur = mergedDeleted[key]
+                        if (cur == null || ts > cur) mergedDeleted[key] = ts
+                    }
+                }
+            }
+
+            var deletedLocally = 0
+            var deletedRemotely = 0
+
+            // Apply tombstones to local items (unless explicitly re-imported locally AFTER deletion)
+            val preLocalById = repository.getSnapshot().associateBy { it.id.lowercase() }
+            for ((id, delTs) in mergedDeleted.entries.toList()) {
+                val localItem = preLocalById[id] ?: continue
+                if (delTs >= localItem.addedAtEpochMs) {
+                    if (repository.deleteFromRemoteSync(id, delTs)) deletedLocally++
+                } else {
+                    mergedDeleted.remove(id)
+                    repository.clearDeletedTombstone(id)
+                }
+            }
+
+            // Apply tombstones to remote items (remove from cloud instead of re-downloading!)
+            for ((id, delTs) in mergedDeleted.entries.toList()) {
+                val remoteMeta = remoteById[id] ?: continue
+                val remoteAddedMs = parseIsoUtcMs(remoteMeta.optString("addedAtUtc", ""))
+                if (delTs >= remoteAddedMs) {
+                    val format = remoteMeta.optString("format", "PNG")
+                    val fileName = remoteMeta.optString("fileName", "").ifBlank { "$id${formatToExt(format)}" }
+                    val encodedFile = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+                    deleteRemoteFile("$stickersUrl/$encodedFile", auth)
+                    remoteById.remove(id)
+                    remoteOrderIds.remove(id)
+                    deletedRemotely++
+                } else {
+                    mergedDeleted.remove(id)
+                    repository.clearDeletedTombstone(id)
+                }
+            }
+
+            repository.mergeDeletedIds(mergedDeleted)
+
             val localSnapshot = repository.getSnapshot()
             val localById = localSnapshot.associateBy { it.id.lowercase() }
 
@@ -260,8 +311,9 @@ class WebDavSyncEngine(
                 repository.applyRemoteSortOrder(remoteOrderIds)
             }
 
-            // 6. Save updated manifest.json back to cloud when we uploaded or first sync
-            if (uploaded > 0 || remoteManifest == null) {
+            // 6. Save updated manifest.json back to cloud when we uploaded, deleted, or first sync
+            val remoteDelCount = remoteDelObj?.length() ?: 0
+            if (uploaded > 0 || deletedRemotely > 0 || mergedDeleted.size > remoteDelCount || remoteManifest == null) {
                 onProgress(SyncProgress("正在更新云端表情清单...", totalOps, totalOps))
                 val mergedEntries = LinkedHashMap<String, JSONObject>()
                 remoteById.forEach { (k, v) -> mergedEntries[k] = v }
@@ -281,8 +333,12 @@ class WebDavSyncEngine(
                         put("sortOrder", item.sortOrder)
                         put("tags", item.tags)
                         put("useCount", item.useCount)
-                        put("addedAtUtc", nowIso)
+                        put("addedAtUtc", formatIsoUtc(item.addedAtEpochMs))
                     }
+                }
+
+                val delJson = JSONObject().apply {
+                    mergedDeleted.forEach { (k, v) -> put(k, v) }
                 }
 
                 val outManifest = JSONObject().apply {
@@ -290,6 +346,7 @@ class WebDavSyncEngine(
                     put("updatedBy", "Android")
                     put("updatedAtUtc", nowIso)
                     put("recentEmojis", JSONArray().apply { finalEmojis.forEach { put(it) } })
+                    put("deletedIds", delJson)
                     put("stickers", JSONArray().apply { mergedEntries.values.forEach { put(it) } })
                 }
 
@@ -382,11 +439,23 @@ class WebDavSyncEngine(
         val req = Request.Builder()
             .url(url)
             .header("Authorization", auth)
-            .header("User-Agent", "WQStickerBridge-Android/1.6")
+            .header("User-Agent", "WQStickerBridge-Android/1.7")
             .put(bytes.toRequestBody(mimeType.toMediaType()))
             .build()
         return client.newCall(req).execute().use { resp ->
             resp.isSuccessful || resp.code == 201 || resp.code == 204
+        }
+    }
+
+    private fun deleteRemoteFile(url: String, auth: String) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", auth)
+                .header("User-Agent", "WQStickerBridge-Android/1.7")
+                .delete()
+                .build()
+            client.newCall(req).execute().close()
         }
     }
 
@@ -397,9 +466,21 @@ class WebDavSyncEngine(
         else -> ".png"
     }
 
-    private fun isoUtcNow(): String {
+    private fun isoUtcNow(): String = formatIsoUtc(System.currentTimeMillis())
+
+    private fun formatIsoUtc(epochMs: Long): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
         sdf.timeZone = TimeZone.getTimeZone("UTC")
-        return sdf.format(Date())
+        return sdf.format(Date(if (epochMs > 0L) epochMs else System.currentTimeMillis()))
+    }
+
+    private fun parseIsoUtcMs(iso: String): Long {
+        if (iso.isBlank()) return 0L
+        val clean = iso.trim().replace(Regex("\\.\\d+Z$"), "Z")
+        return runCatching {
+            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            sdf.timeZone = TimeZone.getTimeZone("UTC")
+            sdf.parse(clean)?.time ?: 0L
+        }.getOrDefault(0L)
     }
 }

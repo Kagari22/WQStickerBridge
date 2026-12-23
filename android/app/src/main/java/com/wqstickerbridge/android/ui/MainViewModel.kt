@@ -301,7 +301,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSticker(item: StickerItem) {
         repo.delete(item.id)
-        _toastMessage.value = "已从手机删除「${item.displayName}」"
+        _toastMessage.value = "已删除「${item.displayName}」"
+        scheduleDebouncedCloudPush()
     }
 
     fun handleQrScanResult(rawQr: String) {

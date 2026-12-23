@@ -53,7 +53,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                 if (IsEnabledAndConfigured(out var initCfg) && _settingsService.Current.WebDavAutoSyncOnStartup)
                 {
                     var res = await _webDavService.SyncBidirectionalAsync(initCfg, null, ct);
-                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0))
+                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
                         AutoSyncCompleted?.Invoke(res);
                 }
             }
@@ -97,7 +97,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     }
 
                     var res = await _webDavService.SyncBidirectionalAsync(cfg, null, ct);
-                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0))
+                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
                         AutoSyncCompleted?.Invoke(res);
                 }
                 catch (OperationCanceledException)
@@ -136,7 +136,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     return;
 
                 var res = await _webDavService.SyncBidirectionalAsync(cfg, null, token);
-                if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0))
+                if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
                     AutoSyncCompleted?.Invoke(res);
             }
             catch (OperationCanceledException) { }

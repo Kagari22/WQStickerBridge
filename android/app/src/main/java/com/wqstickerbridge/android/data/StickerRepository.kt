@@ -22,10 +22,12 @@ class StickerRepository(private val context: Context) {
     private val stickersDir = File(context.filesDir, "stickers").apply { mkdirs() }
     private val thumbsDir = File(context.filesDir, "thumbs").apply { mkdirs() }
     private val indexFile = File(context.filesDir, "library.json")
+    private val deletedFile = File(context.filesDir, "deleted.json")
     private val prefs = context.getSharedPreferences("wq_bridge_prefs", Context.MODE_PRIVATE)
     private val lock = Any()
 
     private val itemsById = LinkedHashMap<String, StickerItem>()
+    private val deletedIds = LinkedHashMap<String, Long>()
 
     private val _stickers = MutableStateFlow<List<StickerItem>>(emptyList())
     val stickers: StateFlow<List<StickerItem>> = _stickers.asStateFlow()
@@ -181,6 +183,10 @@ class StickerRepository(private val context: Context) {
         val thumbFile = File(thumbsDir, "$id.png")
 
         synchronized(lock) {
+            if (source == "local" && deletedIds.remove(id) != null) {
+                saveDeletedUnsafe()
+            }
+
             val existing = itemsById[id]
             if (existing != null && File(existing.filePath).exists()) {
                 return existing
@@ -314,9 +320,58 @@ class StickerRepository(private val context: Context) {
         }
     }
 
+    fun getDeletedIdsSnapshot(): Map<String, Long> = synchronized(lock) {
+        HashMap(deletedIds)
+    }
+
+    fun mergeDeletedIds(incoming: Map<String, Long>) {
+        if (incoming.isEmpty()) return
+        synchronized(lock) {
+            var changed = false
+            for ((rawId, ts) in incoming) {
+                val id = rawId.trim().lowercase()
+                if (id.isEmpty() || ts <= 0L) continue
+                val cur = deletedIds[id]
+                if (cur == null || ts > cur) {
+                    deletedIds[id] = ts
+                    changed = true
+                }
+            }
+            if (changed) saveDeletedUnsafe()
+        }
+    }
+
+    fun clearDeletedTombstone(id: String) {
+        synchronized(lock) {
+            if (deletedIds.remove(id.trim().lowercase()) != null) {
+                saveDeletedUnsafe()
+            }
+        }
+    }
+
+    fun deleteFromRemoteSync(id: String, deletedAtMs: Long): Boolean = synchronized(lock) {
+        val key = id.trim().lowercase()
+        val cur = deletedIds[key]
+        if (cur == null || deletedAtMs > cur) {
+            deletedIds[key] = deletedAtMs
+            saveDeletedUnsafe()
+        }
+        val removed = itemsById.remove(key) ?: return@synchronized false
+        runCatching { File(removed.filePath).delete() }
+        if (removed.thumbPath != removed.filePath) {
+            runCatching { File(removed.thumbPath).delete() }
+        }
+        normalizeAndPublishUnsafe()
+        true
+    }
+
     fun delete(id: String) {
         synchronized(lock) {
-            val removed = itemsById.remove(id) ?: return
+            val key = id.trim().lowercase()
+            deletedIds[key] = System.currentTimeMillis()
+            saveDeletedUnsafe()
+
+            val removed = itemsById.remove(key) ?: itemsById.remove(id) ?: return
             runCatching { File(removed.filePath).delete() }
             if (removed.thumbPath != removed.filePath) {
                 runCatching { File(removed.thumbPath).delete() }
@@ -344,6 +399,7 @@ class StickerRepository(private val context: Context) {
     private fun loadAllFromDisk() {
         synchronized(lock) {
             itemsById.clear()
+            loadDeletedUnsafe()
             if (indexFile.exists()) {
                 runCatching {
                     val arr = JSONArray(indexFile.readText())
@@ -422,6 +478,41 @@ class StickerRepository(private val context: Context) {
             tmp.writeText(arr.toString())
             if (!tmp.renameTo(indexFile)) {
                 indexFile.writeText(arr.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun loadDeletedUnsafe() {
+        deletedIds.clear()
+        if (!deletedFile.exists()) return
+        runCatching {
+            val obj = JSONObject(deletedFile.readText())
+            val cutoff = System.currentTimeMillis() - 180L * 24 * 3600 * 1000
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optLong(k, 0L)
+                if (k.isNotBlank() && v >= cutoff) {
+                    deletedIds[k.trim().lowercase()] = v
+                }
+            }
+        }
+    }
+
+    private fun saveDeletedUnsafe() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 180L * 24 * 3600 * 1000
+            val obj = JSONObject()
+            deletedIds.entries
+                .filter { it.value >= cutoff }
+                .sortedByDescending { it.value }
+                .take(5000)
+                .forEach { obj.put(it.key, it.value) }
+            val tmp = File(deletedFile.parentFile, "deleted.json.tmp")
+            tmp.writeText(obj.toString())
+            if (!tmp.renameTo(deletedFile)) {
+                deletedFile.writeText(obj.toString())
                 tmp.delete()
             }
         }

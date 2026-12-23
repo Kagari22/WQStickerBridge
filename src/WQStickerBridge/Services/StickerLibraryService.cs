@@ -32,8 +32,10 @@ public sealed class StickerLibraryService
     private readonly string _stickersDir;
     private readonly string _thumbsDir;
     private readonly string _indexPath;
+    private readonly string _deletedPath;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, StickerItem> _itemsById = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _deletedIds = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -59,9 +61,11 @@ public sealed class StickerLibraryService
         _stickersDir = Path.Combine(_rootDir, "stickers");
         _thumbsDir = Path.Combine(_rootDir, "thumbs");
         _indexPath = Path.Combine(_rootDir, "library.json");
+        _deletedPath = Path.Combine(_rootDir, "deleted.json");
 
         Directory.CreateDirectory(_stickersDir);
         Directory.CreateDirectory(_thumbsDir);
+        LoadDeletedUnsafe();
     }
 
     public List<StickerItem> LoadAll()
@@ -70,6 +74,7 @@ public sealed class StickerLibraryService
         try
         {
             _itemsById.Clear();
+            LoadDeletedUnsafe();
             if (File.Exists(_indexPath))
             {
                 try
@@ -171,6 +176,21 @@ public sealed class StickerLibraryService
         await _lock.WaitAsync();
         try
         {
+            // Never resurrect a sticker the user already explicitly deleted during passive WeChat folder rescan!
+            if (source == StickerSource.WeChatAutoSync && _deletedIds.ContainsKey(converted.Id))
+            {
+                return new ImportResult();
+            }
+
+            // Explicit user re-import / re-capture clears any prior tombstone so it syncs back cleanly
+            if (source != StickerSource.WeChatAutoSync &&
+                source != StickerSource.CloudSync &&
+                source != StickerSource.MobileSync &&
+                _deletedIds.Remove(converted.Id))
+            {
+                SaveDeletedUnsafe();
+            }
+
             if (_itemsById.TryGetValue(converted.Id, out var existing))
             {
                 // Make sure files still exist
@@ -375,9 +395,25 @@ public sealed class StickerLibraryService
     public async Task<ImportResult> CommitPreparedImportAsync(PreparedStickerImport prepared)
     {
         var converted = prepared.Converted;
+        var src = prepared.Source;
         await _lock.WaitAsync();
         try
         {
+            // Never resurrect a sticker the user already explicitly deleted during passive WeChat folder rescan!
+            if (src == StickerSource.WeChatAutoSync && _deletedIds.ContainsKey(converted.Id))
+            {
+                return new ImportResult();
+            }
+
+            // Explicit user re-import / re-capture clears any prior tombstone so it syncs back cleanly
+            if (src != StickerSource.WeChatAutoSync &&
+                src != StickerSource.CloudSync &&
+                src != StickerSource.MobileSync &&
+                _deletedIds.Remove(converted.Id))
+            {
+                SaveDeletedUnsafe();
+            }
+
             if (_itemsById.TryGetValue(converted.Id, out var existing))
             {
                 if (!File.Exists(existing.FilePath))
@@ -450,6 +486,12 @@ public sealed class StickerLibraryService
             await File.WriteAllBytesAsync(newThumb, converted.ThumbnailPngBytes);
 
             _itemsById.Remove(oldId);
+            if (!string.Equals(oldId, converted.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _deletedIds[oldId.ToLowerInvariant()] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+            _deletedIds.Remove(converted.Id);
+            SaveDeletedUnsafe();
 
             var replacement = new StickerItem
             {
@@ -676,11 +718,96 @@ public sealed class StickerLibraryService
         }
     }
 
+    public Dictionary<string, long> GetDeletedIdsSnapshot()
+    {
+        _lock.Wait();
+        try
+        {
+            return new Dictionary<string, long>(_deletedIds, StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void MergeDeletedIds(IReadOnlyDictionary<string, long> incoming)
+    {
+        if (incoming == null || incoming.Count == 0) return;
+        _lock.Wait();
+        try
+        {
+            bool changed = false;
+            foreach (var (id, ts) in incoming)
+            {
+                if (string.IsNullOrWhiteSpace(id) || ts <= 0) continue;
+                string key = id.Trim().ToLowerInvariant();
+                if (!_deletedIds.TryGetValue(key, out long cur) || ts > cur)
+                {
+                    _deletedIds[key] = ts;
+                    changed = true;
+                }
+            }
+            if (changed) SaveDeletedUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void ClearDeletedTombstone(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        _lock.Wait();
+        try
+        {
+            if (_deletedIds.Remove(id.Trim().ToLowerInvariant()))
+                SaveDeletedUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public bool DeleteByIdFromRemoteSync(string id, long deletedAtUtcMs)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        _lock.Wait();
+        try
+        {
+            string key = id.Trim().ToLowerInvariant();
+            if (!_deletedIds.TryGetValue(key, out long cur) || deletedAtUtcMs > cur)
+            {
+                _deletedIds[key] = deletedAtUtcMs;
+                SaveDeletedUnsafe();
+            }
+
+            if (!_itemsById.TryGetValue(key, out var item))
+                return false;
+
+            _itemsById.Remove(key);
+            NormalizeSortOrdersUnsafe();
+            SaveIndexUnsafe(raiseMutated: false);
+            TryDeleteFile(item.FilePath);
+            TryDeleteFile(item.ThumbnailPath);
+            return true;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public void Delete(StickerItem item)
     {
         _lock.Wait();
         try
         {
+            _deletedIds[item.Id.Trim().ToLowerInvariant()] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            SaveDeletedUnsafe();
+
             _itemsById.Remove(item.Id);
             NormalizeSortOrdersUnsafe();
             SaveIndexUnsafe();
@@ -795,7 +922,7 @@ public sealed class StickerLibraryService
             list[i].SortOrder = i;
     }
 
-    private void SaveIndexUnsafe()
+    private void SaveIndexUnsafe(bool raiseMutated = true)
     {
         try
         {
@@ -803,12 +930,50 @@ public sealed class StickerLibraryService
             var json = JsonSerializer.Serialize(_itemsById.Values.ToList(), JsonOptions);
             File.WriteAllText(tmp, json);
             File.Move(tmp, _indexPath, overwrite: true);
-            LibraryMutated?.Invoke();
+            if (raiseMutated)
+                LibraryMutated?.Invoke();
         }
         catch
         {
             // Ignore transient IO failures
         }
+    }
+
+    private void LoadDeletedUnsafe()
+    {
+        _deletedIds.Clear();
+        if (!File.Exists(_deletedPath)) return;
+        try
+        {
+            var dict = JsonSerializer.Deserialize<Dictionary<string, long>>(File.ReadAllText(_deletedPath), JsonOptions);
+            if (dict == null) return;
+            long cutoff = DateTimeOffset.UtcNow.AddDays(-180).ToUnixTimeMilliseconds();
+            foreach (var (k, v) in dict)
+            {
+                if (!string.IsNullOrWhiteSpace(k) && v >= cutoff)
+                    _deletedIds[k.Trim().ToLowerInvariant()] = v;
+            }
+        }
+        catch { }
+    }
+
+    private void SaveDeletedUnsafe()
+    {
+        try
+        {
+            // Keep tombstones bounded to last 180 days / 5000 entries
+            long cutoff = DateTimeOffset.UtcNow.AddDays(-180).ToUnixTimeMilliseconds();
+            var pruned = _deletedIds
+                .Where(kv => kv.Value >= cutoff)
+                .OrderByDescending(kv => kv.Value)
+                .Take(5000)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+
+            string tmp = _deletedPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(pruned, JsonOptions));
+            File.Move(tmp, _deletedPath, overwrite: true);
+        }
+        catch { }
     }
 
     private static async Task<byte[]> ReadFileWithRetryAsync(string path)

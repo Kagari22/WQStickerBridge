@@ -915,6 +915,11 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
                         davFiles[path] = body;
                         await Send(201, "Created");
                     }
+                    else if (method == "DELETE")
+                    {
+                        davFiles.TryRemove(path, out _);
+                        await Send(204, "No Content");
+                    }
                     else if (method == "GET" || method == "HEAD")
                     {
                         if (davFiles.TryGetValue(path, out var data))
@@ -999,6 +1004,25 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
             $"WebDAV HEAD manifest.json returns ETag cleanly ({probeA.ChangeTag})");
         var skipResult = davA.SyncIfRemoteChangedAsync(goodCfg).GetAwaiter().GetResult();
         Assert(skipResult == null, "WebDAV SyncIfRemoteChangedAsync skips full sync when remote ETag is unchanged");
+
+        // Regression test: Deleting a sticker on Device A must NOT resurrect on A, and must propagate deletion to Cloud & Device B!
+        var toDelete = libA.GetSnapshotOrdered().First(x => x.DisplayName == "设备A表情");
+        libA.Delete(toDelete);
+        var syncAfterDelA = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncAfterDelA.Success && syncAfterDelA.Downloaded == 0 && libA.GetSnapshotOrdered().Count == 1,
+            $"Deleted sticker on A does NOT resurrect after WebDAV sync (down={syncAfterDelA.Downloaded}, countA={libA.GetSnapshotOrdered().Count})");
+
+        var syncAfterDelB = davB.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncAfterDelB.Success && libB.GetSnapshotOrdered().Count == 1 && !libB.GetSnapshotOrdered().Any(x => x.Id == toDelete.Id),
+            $"Deletion tombstone propagates cleanly to Device B (countB={libB.GetSnapshotOrdered().Count})");
+
+        // Deliberately re-importing the same sticker AFTER deletion clears tombstone & syncs cleanly!
+        System.Threading.Thread.Sleep(25);
+        libA.ImportBytesAsync(MakeColoredPng(System.Drawing.Color.Coral), StickerSource.DragDropImport, "设备A表情_重新添加").GetAwaiter().GetResult();
+        var syncReAddA = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        var syncReAddB = davB.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncReAddA.Uploaded == 1 && syncReAddB.Downloaded == 1 && libB.GetSnapshotOrdered().Count == 2,
+            $"Explicit re-import after deletion clears tombstone and syncs to B (countB={libB.GetSnapshotOrdered().Count})");
     }
     finally
     {

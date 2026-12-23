@@ -94,6 +94,48 @@ class LanSyncEngine(
                 }
             }
 
+            // Reconcile deletion tombstones over LAN too so deleted stickers never resurrect
+            val localDeleted = LinkedHashMap<String, Long>(repository.getDeletedIdsSnapshot())
+            val remoteDelObj = manifestJson.optJSONObject("deletedIds")
+            if (remoteDelObj != null) {
+                val keys = remoteDelObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val ts = remoteDelObj.optLong(k, 0L)
+                    if (k.isNotBlank() && ts > 0L) {
+                        val low = k.trim().lowercase()
+                        val cur = localDeleted[low]
+                        if (cur == null || ts > cur) localDeleted[low] = ts
+                    }
+                }
+            }
+
+            // Push local tombstones to PC
+            if (localDeleted.isNotEmpty()) {
+                runCatching {
+                    val bodyObj = JSONObject().apply {
+                        put("deletedIds", JSONObject().apply { localDeleted.forEach { (k, v) -> put(k, v) } })
+                    }
+                    val delReq = Request.Builder()
+                        .url("${config.baseUrl}/api/deleted")
+                        .header("X-WQ-Token", config.token.trim())
+                        .post(bodyObj.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    client.newCall(delReq).execute().close()
+                }
+            }
+
+            val preLocal = repository.getSnapshot().associateBy { it.id.lowercase() }
+            for ((id, delTs) in localDeleted.entries.toList()) {
+                val loc = preLocal[id]
+                if (loc != null && delTs >= loc.addedAtEpochMs) {
+                    repository.deleteFromRemoteSync(id, delTs)
+                }
+                remoteById.remove(id)
+                remoteIds.remove(id)
+            }
+            repository.mergeDeletedIds(localDeleted)
+
             val localSnapshot = repository.getSnapshot()
             val localById = localSnapshot.associateBy { it.id.lowercase() }
 

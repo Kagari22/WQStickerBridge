@@ -43,7 +43,8 @@ public sealed record WebDavSyncResult(
     int Downloaded,
     int Uploaded,
     int Skipped,
-    string Message);
+    string Message,
+    int Deleted = 0);
 
 /// <summary>
 /// Cross-network bidirectional WebDAV cloud sync engine (compatible with Jianguoyun, Alist, Nextcloud, NAS).
@@ -227,15 +228,82 @@ public sealed class WebDavSyncService
                 foreach (var s in remoteManifest.Stickers)
                 {
                     if (!string.IsNullOrWhiteSpace(s.Id))
-                        remoteById[s.Id] = s;
+                        remoteById[s.Id.Trim().ToLowerInvariant()] = s;
+                }
+            }
+
+            // Merge local + remote deletion tombstones (CRDT Last-Write-Wins so deleted stickers NEVER resurrect!)
+            var localDeleted = _libraryService.GetDeletedIdsSnapshot();
+            var mergedDeleted = new Dictionary<string, long>(localDeleted, StringComparer.OrdinalIgnoreCase);
+            if (remoteManifest?.DeletedIds != null)
+            {
+                foreach (var (id, ts) in remoteManifest.DeletedIds)
+                {
+                    if (string.IsNullOrWhiteSpace(id) || ts <= 0) continue;
+                    string key = id.Trim().ToLowerInvariant();
+                    if (!mergedDeleted.TryGetValue(key, out long cur) || ts > cur)
+                        mergedDeleted[key] = ts;
                 }
             }
 
             var localList = _libraryService.GetSnapshotOrdered();
-            var localById = localList.ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
+            var localById = localList.ToDictionary(x => x.Id.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
 
-            var toDownload = remoteById.Values.Where(r => !localById.ContainsKey(r.Id)).ToList();
-            var toUpload = localList.Where(l => !remoteById.ContainsKey(l.Id) && File.Exists(l.FilePath)).ToList();
+            int deletedLocally = 0;
+            int deletedRemotely = 0;
+
+            // Apply remote tombstones to local items (unless local item was deliberately re-added AFTER deletion)
+            foreach (var (id, delTs) in mergedDeleted.ToList())
+            {
+                if (localById.TryGetValue(id, out var localItem))
+                {
+                    long localAddedMs = new DateTimeOffset(localItem.AddedAt.ToUniversalTime()).ToUnixTimeMilliseconds();
+                    if (delTs >= localAddedMs)
+                    {
+                        if (_libraryService.DeleteByIdFromRemoteSync(id, delTs))
+                            deletedLocally++;
+                        localById.Remove(id);
+                    }
+                    else
+                    {
+                        // User explicitly re-added this sticker AFTER it was deleted -> clear tombstone!
+                        mergedDeleted.Remove(id);
+                        _libraryService.ClearDeletedTombstone(id);
+                    }
+                }
+            }
+
+            // Apply local/merged tombstones to remote items (remove from cloud instead of downloading back!)
+            foreach (var (id, delTs) in mergedDeleted.ToList())
+            {
+                if (remoteById.TryGetValue(id, out var remoteItem))
+                {
+                    long remoteAddedMs = new DateTimeOffset(remoteItem.AddedAtUtc).ToUnixTimeMilliseconds();
+                    if (delTs >= remoteAddedMs)
+                    {
+                        string fileName = !string.IsNullOrWhiteSpace(remoteItem.FileName)
+                            ? remoteItem.FileName
+                            : $"{remoteItem.Id}{FormatToExt(remoteItem.Format)}";
+                        await DeleteRemoteFileAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", ct);
+                        remoteById.Remove(id);
+                        deletedRemotely++;
+                    }
+                    else
+                    {
+                        // Re-added on another device AFTER our local deletion -> clear tombstone so we download it!
+                        mergedDeleted.Remove(id);
+                        _libraryService.ClearDeletedTombstone(id);
+                    }
+                }
+            }
+
+            _libraryService.MergeDeletedIds(mergedDeleted);
+
+            localList = _libraryService.GetSnapshotOrdered();
+            localById = localList.ToDictionary(x => x.Id.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
+
+            var toDownload = remoteById.Values.Where(r => !localById.ContainsKey(r.Id.ToLowerInvariant())).ToList();
+            var toUpload = localList.Where(l => !remoteById.ContainsKey(l.Id.ToLowerInvariant()) && File.Exists(l.FilePath)).ToList();
 
             int totalOps = toDownload.Count + toUpload.Count;
             int doneOps = 0;
@@ -360,28 +428,31 @@ public sealed class WebDavSyncService
                 UpdatedBy = Environment.MachineName,
                 UpdatedAtUtc = DateTime.UtcNow,
                 RecentEmojis = mergedEmojis,
+                DeletedIds = mergedDeleted,
                 Stickers = mergedEntries.Values.OrderBy(x => x.SortOrder).ThenByDescending(x => x.AddedAtUtc).ToList()
             };
 
             byte[] manifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outManifest, JsonOpts));
             bool manifestSaved = await PutBytesAsync(client, manifestUrl, manifestBytes, "application/json; charset=utf-8", ct);
             if (!manifestSaved)
-                return new WebDavSyncResult(false, downloaded, uploaded, skipped, "表情已传输，但写入云端 manifest.json 失败");
+                return new WebDavSyncResult(false, downloaded, uploaded, skipped, "表情已传输，但写入云端 manifest.json 失败", deletedLocally + deletedRemotely);
 
             // Refresh our cached remote ETag/Last-Modified so the next 60s HEAD poll knows we're already up-to-date
             var postProbe = await ProbeRemoteManifestAsync(config, ct);
             if (postProbe.Exists && !string.IsNullOrEmpty(postProbe.ChangeTag))
                 LastKnownRemoteTag = postProbe.ChangeTag;
 
-            if (downloaded > 0 || mergedEmojis.Count > 0)
+            if (downloaded > 0 || deletedLocally > 0 || mergedEmojis.Count > 0)
                 LibraryUpdated?.Invoke();
 
+            string delPart = (deletedLocally + deletedRemotely) > 0 ? $" · 同步删除 {deletedLocally + deletedRemotely} 个" : "";
             return new WebDavSyncResult(
                 true,
                 downloaded,
                 uploaded,
                 skipped,
-                $"云同步完成：下载 {downloaded} 个 · 上传 {uploaded} 个 · 云端共 {outManifest.Stickers.Count} 个表情");
+                $"云同步完成：下载 {downloaded} 个 · 上传 {uploaded} 个{delPart} · 云端共 {outManifest.Stickers.Count} 个表情",
+                deletedLocally + deletedRemotely);
         }
         catch (OperationCanceledException)
         {
@@ -488,6 +559,15 @@ public sealed class WebDavSyncService
         return resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Created || resp.StatusCode == HttpStatusCode.NoContent;
     }
 
+    private static async Task DeleteRemoteFileAsync(HttpClient client, string url, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await client.DeleteAsync(url, ct);
+        }
+        catch { }
+    }
+
     private static string FormatToExt(string format) => format.ToUpperInvariant() switch
     {
         "GIF" => ".gif",
@@ -510,6 +590,7 @@ public sealed class WebDavSyncService
         public string UpdatedBy { get; set; } = string.Empty;
         public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
         public List<string> RecentEmojis { get; set; } = new();
+        public Dictionary<string, long> DeletedIds { get; set; } = new();
         public List<CloudStickerEntry> Stickers { get; set; } = new();
     }
 

@@ -22,7 +22,7 @@ public sealed record AppReleaseInfo(
 /// </summary>
 public static class AppUpdateService
 {
-    public const string CurrentVersion = "1.7.0";
+    public const string CurrentVersion = "1.7.1";
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/Kagari22/WQStickerBridge/releases/latest";
 
     public static async Task<AppReleaseInfo?> CheckLatestReleaseAsync(CancellationToken ct = default)

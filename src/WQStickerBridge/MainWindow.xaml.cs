@@ -145,9 +145,10 @@ public partial class MainWindow : Window
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (res.Downloaded > 0)
+                if (res.Downloaded > 0 || res.Deleted > 0)
                     LoadInitialStickers();
-                SetStatus($"☁️ 自动实时同步完成：下载 {res.Downloaded} 个 · 上传 {res.Uploaded} 个");
+                string delStr = res.Deleted > 0 ? $" · 删除 {res.Deleted} 个" : "";
+                SetStatus($"☁️ 自动实时同步完成：下载 {res.Downloaded} 个 · 上传 {res.Uploaded} 个{delStr}");
             });
         };
 
