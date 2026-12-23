@@ -9,6 +9,8 @@ public static class NativeMethods
 {
     public const int WM_CLIPBOARDUPDATE = 0x031D;
     public const int WM_HOTKEY = 0x0312;
+    public const int WM_MOUSEACTIVATE = 0x0021;
+    public const int MA_NOACTIVATE = 3;
 
     public const uint MOD_ALT = 0x0001;
     public const uint MOD_CONTROL = 0x0002;
@@ -104,6 +106,23 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -206,7 +225,10 @@ public static class NativeMethods
 
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint MAPVK_VK_TO_VSC = 0;
     private const ushort VK_CONTROL = 0x11;
+    private const ushort VK_LCONTROL = 0xA2;
+    private const ushort VK_MENU = 0x12;
     private const ushort VK_V = 0x56;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -332,13 +354,112 @@ public static class NativeMethods
         return false;
     }
 
+    /// <summary>
+    /// Reliably activates a target top-level window across threads and waits until it actually owns foreground focus.
+    /// </summary>
+    public static async System.Threading.Tasks.Task<bool> TryActivateWindowAsync(IntPtr targetHwnd, int timeoutMs = 260)
+    {
+        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
+            return false;
+
+        if (GetForegroundWindow() == targetHwnd)
+            return true;
+
+        if (IsIconic(targetHwnd))
+            ShowWindow(targetHwnd, SW_RESTORE);
+
+        IntPtr curFg = GetForegroundWindow();
+        uint curThread = GetCurrentThreadId();
+        uint fgThread = curFg != IntPtr.Zero ? GetWindowThreadProcessId(curFg, out _) : 0;
+        uint targetThread = GetWindowThreadProcessId(targetHwnd, out _);
+
+        bool attachedFg = false;
+        bool attachedTarget = false;
+        try
+        {
+            if (fgThread != 0 && fgThread != curThread)
+                attachedFg = AttachThreadInput(curThread, fgThread, true);
+            if (targetThread != 0 && targetThread != curThread && targetThread != fgThread)
+                attachedTarget = AttachThreadInput(curThread, targetThread, true);
+
+            BringWindowToTop(targetHwnd);
+            SetForegroundWindow(targetHwnd);
+        }
+        finally
+        {
+            if (attachedTarget) AttachThreadInput(curThread, targetThread, false);
+            if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+        }
+
+        int waited = 0;
+        while (waited < timeoutMs)
+        {
+            if (GetForegroundWindow() == targetHwnd)
+                return true;
+            await System.Threading.Tasks.Task.Delay(20);
+            waited += 20;
+        }
+
+        return GetForegroundWindow() == targetHwnd;
+    }
+
+    /// <summary>
+    /// Sends hardware-scancode Ctrl+V with proper inter-key timing so Chromium (QQNT), Qt (WeChat 4.0),
+    /// Electron, and standard Win32 input boxes all reliably receive the paste command.
+    /// </summary>
+    public static async System.Threading.Tasks.Task<bool> SendCtrlVAsync()
+    {
+        ushort ctrlScan = (ushort)MapVirtualKey(VK_LCONTROL, MAPVK_VK_TO_VSC);
+        ushort vScan = (ushort)MapVirtualKey(VK_V, MAPVK_VK_TO_VSC);
+
+        // If Alt is somehow still held (e.g. from hotkey), release it cleanly before Ctrl+V
+        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
+        {
+            SendSingleKey(VK_MENU, (ushort)MapVirtualKey(VK_MENU, MAPVK_VK_TO_VSC), KEYEVENTF_KEYUP);
+            await System.Threading.Tasks.Task.Delay(15);
+        }
+
+        bool ok = true;
+        ok &= SendSingleKey(VK_LCONTROL, ctrlScan, 0);
+        await System.Threading.Tasks.Task.Delay(25);
+        ok &= SendSingleKey(VK_V, vScan, 0);
+        await System.Threading.Tasks.Task.Delay(25);
+        ok &= SendSingleKey(VK_V, vScan, KEYEVENTF_KEYUP);
+        await System.Threading.Tasks.Task.Delay(20);
+        ok &= SendSingleKey(VK_LCONTROL, ctrlScan, KEYEVENTF_KEYUP);
+        return ok;
+    }
+
+    private static bool SendSingleKey(ushort vk, ushort scan, uint flags)
+    {
+        var input = new[]
+        {
+            new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                U = new InputUnion
+                {
+                    ki = new KEYBDINPUT
+                    {
+                        wVk = vk,
+                        wScan = scan,
+                        dwFlags = flags
+                    }
+                }
+            }
+        };
+        return SendInput(1, input, Marshal.SizeOf<INPUT>()) == 1;
+    }
+
     public static void SendCtrlV()
     {
+        ushort ctrlScan = (ushort)MapVirtualKey(VK_LCONTROL, MAPVK_VK_TO_VSC);
+        ushort vScan = (ushort)MapVirtualKey(VK_V, MAPVK_VK_TO_VSC);
         var inputs = new INPUT[4];
-        inputs[0] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_CONTROL } } };
-        inputs[1] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_V } } };
-        inputs[2] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_V, dwFlags = KEYEVENTF_KEYUP } } };
-        inputs[3] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_CONTROL, dwFlags = KEYEVENTF_KEYUP } } };
+        inputs[0] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_LCONTROL, wScan = ctrlScan } } };
+        inputs[1] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_V, wScan = vScan } } };
+        inputs[2] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_V, wScan = vScan, dwFlags = KEYEVENTF_KEYUP } } };
+        inputs[3] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wVk = VK_LCONTROL, wScan = ctrlScan, dwFlags = KEYEVENTF_KEYUP } } };
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 

@@ -43,6 +43,10 @@ public partial class MainWindow : Window
     private double _normalWidth = 390;
     private string _selectedEmojiCategory = "全部";
     private readonly Dictionary<string, System.Windows.Controls.Border> _emojiCategoryChips = new();
+    private IntPtr _lastExternalForegroundHwnd = IntPtr.Zero;
+    private IntPtr _foregroundHook = IntPtr.Zero;
+    private NativeMethods.WinEventDelegate? _foregroundHookProc;
+    private CancellationTokenSource? _recentEmojiRefreshCts;
 
     public MainWindow()
     {
@@ -243,6 +247,33 @@ public partial class MainWindow : Window
         // Register Alt+Q (show/hide) and Alt+S (grab sticker) global hotkeys
         NativeMethods.RegisterHotKey(hwnd, HotkeyIdToggle, NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, VkQ);
         NativeMethods.RegisterHotKey(hwnd, HotkeyIdGrab, NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, VkS);
+
+        // Track the last external foreground window globally so double-clicking an emoji/sticker
+        // always pastes back into the exact input box the user was typing in (QQ, WeChat, pop-out chat, Chrome, etc.)
+        IntPtr initialFg = NativeMethods.GetForegroundWindow();
+        if (initialFg != IntPtr.Zero && initialFg != hwnd)
+            _lastExternalForegroundHwnd = initialFg;
+
+        _foregroundHookProc = (_, eventType, fgHwnd, _, _, _, _) =>
+        {
+            if (eventType != NativeMethods.EVENT_SYSTEM_FOREGROUND || fgHwnd == IntPtr.Zero)
+                return;
+            if (fgHwnd == hwnd)
+                return;
+            string? procName = NativeMethods.GetProcessNameFromHwnd(fgHwnd);
+            if (!string.Equals(procName, "WQStickerBridge", StringComparison.OrdinalIgnoreCase))
+            {
+                _lastExternalForegroundHwnd = fgHwnd;
+            }
+        };
+        _foregroundHook = NativeMethods.SetWinEventHook(
+            NativeMethods.EVENT_SYSTEM_FOREGROUND,
+            NativeMethods.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _foregroundHookProc,
+            0,
+            0,
+            NativeMethods.WINEVENT_OUTOFCONTEXT);
     }
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -274,7 +305,17 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == NativeMethods.WM_CLIPBOARDUPDATE)
+        if (msg == NativeMethods.WM_MOUSEACTIVATE)
+        {
+            // When clicking inside the Emoji panel (tiles or category chips) while typing in ANY external
+            // chat/browser input box, return MA_NOACTIVATE so the target input box NEVER loses focus or blurs its caret!
+            if (TabEmoji.IsChecked == true && IsCursorInsideElement(EmojiViewContainer))
+            {
+                handled = true;
+                return new IntPtr(NativeMethods.MA_NOACTIVATE);
+            }
+        }
+        else if (msg == NativeMethods.WM_CLIPBOARDUPDATE)
         {
             _clipboardService.OnClipboardUpdateMessage();
         }
@@ -290,6 +331,23 @@ public partial class MainWindow : Window
         }
 
         return IntPtr.Zero;
+    }
+
+    private static bool IsCursorInsideElement(FrameworkElement element)
+    {
+        try
+        {
+            if (!element.IsVisible || element.ActualWidth <= 0 || element.ActualHeight <= 0)
+                return false;
+            var screenPt = System.Windows.Forms.Control.MousePosition;
+            var localPt = element.PointFromScreen(new System.Windows.Point(screenPt.X, screenPt.Y));
+            return localPt.X >= 0 && localPt.Y >= 0 &&
+                   localPt.X <= element.ActualWidth && localPt.Y <= element.ActualHeight;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void LoadInitialStickers()
@@ -626,6 +684,8 @@ public partial class MainWindow : Window
         System.Windows.Point dragStart = default;
         bool isMouseDown = false;
         bool didDrag = false;
+        bool pendingDoubleClick = false;
+        long lastSingleClickUpMs = 0;
 
         tile.MouseEnter += (_, _) =>
         {
@@ -639,6 +699,7 @@ public partial class MainWindow : Window
         tile.MouseLeave += (_, _) =>
         {
             isMouseDown = false;
+            pendingDoubleClick = false;
             tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(24, 31, 45));
             tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(39, 50, 71));
             var anim = new System.Windows.Media.Animation.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(110));
@@ -648,18 +709,24 @@ public partial class MainWindow : Window
 
         tile.PreviewMouseLeftButtonDown += (_, e) =>
         {
-            if (e.ClickCount == 2)
+            long nowMs = Environment.TickCount64;
+            int dblTime = Math.Max(300, System.Windows.Forms.SystemInformation.DoubleClickTime);
+            bool isSecondClick = e.ClickCount >= 2 || (lastSingleClickUpMs > 0 && (nowMs - lastSingleClickUpMs) <= dblTime);
+
+            if (isSecondClick)
             {
                 isMouseDown = false;
                 didDrag = false;
+                pendingDoubleClick = true;
+                lastSingleClickUpMs = 0;
                 e.Handled = true;
-                _ = PasteEmojiIntoChatAsync(entry);
                 return;
             }
 
             dragStart = e.GetPosition(tile);
             isMouseDown = true;
             didDrag = false;
+            pendingDoubleClick = false;
         };
 
         tile.PreviewMouseMove += (_, e) =>
@@ -674,6 +741,7 @@ public partial class MainWindow : Window
             {
                 isMouseDown = false;
                 didDrag = true;
+                pendingDoubleClick = false;
 
                 var dataObj = new System.Windows.DataObject();
                 dataObj.SetData(System.Windows.DataFormats.UnicodeText, entry.Glyph);
@@ -683,7 +751,7 @@ public partial class MainWindow : Window
                 var res = DragDrop.DoDragDrop(tile, dataObj, System.Windows.DragDropEffects.Copy);
                 if (res != System.Windows.DragDropEffects.None)
                 {
-                    RecordRecentEmoji(entry.Glyph);
+                    RecordRecentEmoji(entry.Glyph, deferRefresh: false);
                     SetStatus($"已拖出 Emoji {entry.Glyph}（{entry.Name}）");
                 }
             }
@@ -691,6 +759,18 @@ public partial class MainWindow : Window
 
         tile.PreviewMouseLeftButtonUp += (_, e) =>
         {
+            // Trigger double-click auto-paste AFTER left mouse button is physically released
+            // so WM_LBUTTONUP never races with foreground focus or Ctrl+V!
+            if (pendingDoubleClick)
+            {
+                pendingDoubleClick = false;
+                isMouseDown = false;
+                e.Handled = true;
+                tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 193, 96));
+                _ = PasteEmojiIntoChatAsync(entry);
+                return;
+            }
+
             if (!isMouseDown || didDrag)
             {
                 isMouseDown = false;
@@ -698,21 +778,22 @@ public partial class MainWindow : Window
             }
 
             isMouseDown = false;
-            CopyEmojiToClipboard(entry);
+            lastSingleClickUpMs = Environment.TickCount64;
+            CopyEmojiToClipboard(entry, deferRecentRefresh: true);
             tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 193, 96));
         };
 
         return tile;
     }
 
-    private void CopyEmojiToClipboard(EmojiEntry entry, bool silent = false)
+    private void CopyEmojiToClipboard(EmojiEntry entry, bool silent = false, bool deferRecentRefresh = false)
     {
         bool ok = NativeMethods.TrySetClipboardUnicodeText(entry.Glyph);
         if (ok)
         {
-            RecordRecentEmoji(entry.Glyph);
+            RecordRecentEmoji(entry.Glyph, deferRefresh: deferRecentRefresh);
             if (!silent)
-                SetStatus($"已复制 {entry.Glyph}（{entry.Name}） — 在 QQ/微信按 Ctrl+V 即可粘贴");
+                SetStatus($"已复制 {entry.Glyph}（{entry.Name}） — 在聊天框按 Ctrl+V 或双击自动粘贴");
         }
         else if (!silent)
         {
@@ -720,31 +801,80 @@ public partial class MainWindow : Window
         }
     }
 
+    private IntPtr ResolveAutoPasteTargetHwnd()
+    {
+        IntPtr myHwnd = new WindowInteropHelper(this).Handle;
+
+        // 1. If an external app ALREADY has live foreground focus (because MA_NOACTIVATE kept it focused!), use it directly!
+        IntPtr curFg = NativeMethods.GetForegroundWindow();
+        if (curFg != IntPtr.Zero && curFg != myHwnd &&
+            !string.Equals(NativeMethods.GetProcessNameFromHwnd(curFg), "WQStickerBridge", StringComparison.OrdinalIgnoreCase))
+        {
+            return curFg;
+        }
+
+        // 2. Otherwise prefer the exact last external foreground window (works for QQ pop-out chats, WeChat, Chrome, Notepad, etc.)
+        if (_lastExternalForegroundHwnd != IntPtr.Zero &&
+            _lastExternalForegroundHwnd != myHwnd &&
+            NativeMethods.IsWindow(_lastExternalForegroundHwnd) &&
+            NativeMethods.IsWindowVisible(_lastExternalForegroundHwnd) &&
+            !NativeMethods.IsIconic(_lastExternalForegroundHwnd))
+        {
+            return _lastExternalForegroundHwnd;
+        }
+
+        // 3. Fallback to docked / open QQ or WeChat main window
+        var fallback = _settingsService.Current.DockTarget switch
+        {
+            DockTarget.WeChat => NativeMethods.FindMainWeChatWindow() ?? NativeMethods.FindMainQQWindow(),
+            DockTarget.QQ => NativeMethods.FindMainQQWindow() ?? NativeMethods.FindMainWeChatWindow(),
+            _ => NativeMethods.FindMainQQWindow() ?? NativeMethods.FindMainWeChatWindow()
+        };
+        return fallback?.Handle ?? IntPtr.Zero;
+    }
+
     private async Task PasteEmojiIntoChatAsync(EmojiEntry entry)
     {
-        CopyEmojiToClipboard(entry, silent: true);
-
-        (IntPtr Handle, uint Pid, NativeMethods.RECT Rect, string Title)? target =
-            _settingsService.Current.DockTarget switch
-            {
-                DockTarget.WeChat => NativeMethods.FindMainWeChatWindow() ?? NativeMethods.FindMainQQWindow(),
-                DockTarget.QQ => NativeMethods.FindMainQQWindow() ?? NativeMethods.FindMainWeChatWindow(),
-                _ => NativeMethods.FindMainQQWindow() ?? NativeMethods.FindMainWeChatWindow()
-            };
-
-        if (target == null)
+        if (!NativeMethods.TrySetClipboardUnicodeText(entry.Glyph))
         {
-            SetStatus($"已复制 {entry.Glyph}（{entry.Name}），未检测到打开的 QQ/微信窗口");
+            SetStatus("复制 Emoji 失败：剪贴板正被其他程序占用");
+            return;
+        }
+        RecordRecentEmoji(entry.Glyph, deferRefresh: true);
+
+        IntPtr myHwnd = new WindowInteropHelper(this).Handle;
+        IntPtr targetHwnd = ResolveAutoPasteTargetHwnd();
+        if (targetHwnd == IntPtr.Zero)
+        {
+            SetStatus($"已复制 {entry.Glyph}（{entry.Name}），未检测到可粘贴的目标输入框窗口");
             return;
         }
 
-        NativeMethods.SetForegroundWindow(target.Value.Handle);
-        await Task.Delay(110);
-        NativeMethods.SendCtrlV();
-        SetStatus($"已将 {entry.Glyph}（{entry.Name}）粘贴至聊天输入框");
+        bool alreadyFocused = NativeMethods.GetForegroundWindow() == targetHwnd;
+        if (!alreadyFocused)
+        {
+            bool activated = await NativeMethods.TryActivateWindowAsync(targetHwnd);
+            if (!activated)
+            {
+                SetStatus($"已复制 {entry.Glyph}（{entry.Name}），无法切回目标窗口，请直接按 Ctrl+V");
+                return;
+            }
+            // Give Chromium/Electron (QQNT) & Qt (WeChat 4.0) time to restore internal input focus
+            await Task.Delay(70);
+        }
+        else
+        {
+            await Task.Delay(25);
+        }
+
+        bool sent = await NativeMethods.SendCtrlVAsync();
+        if (sent)
+            SetStatus($"已自动粘贴 {entry.Glyph}（{entry.Name}）到当前输入框");
+        else
+            SetStatus($"已复制 {entry.Glyph}（目标窗口可能为管理员权限，请手动按 Ctrl+V）");
     }
 
-    private void RecordRecentEmoji(string glyph)
+    private void RecordRecentEmoji(string glyph, bool deferRefresh = false)
     {
         var list = _settingsService.Current.RecentEmojis;
         list.RemoveAll(g => g == glyph);
@@ -754,7 +884,37 @@ public partial class MainWindow : Window
         _settingsService.Save();
 
         if (TabEmoji.IsChecked == true && _selectedEmojiCategory == "最近")
-            RefreshEmojiGrid();
+        {
+            if (!deferRefresh)
+            {
+                RefreshEmojiGrid();
+            }
+            else
+            {
+                // Never destroy Emoji tiles during a potential double-click window!
+                try { _recentEmojiRefreshCts?.Cancel(); } catch { }
+                _recentEmojiRefreshCts?.Dispose();
+                _recentEmojiRefreshCts = new CancellationTokenSource();
+                var ct = _recentEmojiRefreshCts.Token;
+                int waitMs = Math.Max(480, System.Windows.Forms.SystemInformation.DoubleClickTime + 80);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(waitMs, ct);
+                        if (!ct.IsCancellationRequested)
+                        {
+                            await Dispatcher.InvokeAsync(() =>
+                            {
+                                if (TabEmoji.IsChecked == true && _selectedEmojiCategory == "最近")
+                                    RefreshEmojiGrid();
+                            });
+                        }
+                    }
+                    catch { }
+                }, ct);
+            }
+        }
     }
 
     private void OnTileOpenViewer(StickerItem item)
@@ -784,13 +944,12 @@ public partial class MainWindow : Window
 
         if (_settingsService.Current.AutoPasteOnDoubleClick)
         {
-            var qq = NativeMethods.FindMainQQWindow();
-            if (qq != null)
+            IntPtr targetHwnd = ResolveAutoPasteTargetHwnd();
+            if (targetHwnd != IntPtr.Zero && await NativeMethods.TryActivateWindowAsync(targetHwnd))
             {
-                NativeMethods.SetForegroundWindow(qq.Value.Handle);
-                await Task.Delay(130);
-                NativeMethods.SendCtrlV();
-                SetStatus($"已将 {item.Format} 表情自动粘贴到 QQ 聊天框");
+                await Task.Delay(80);
+                await NativeMethods.SendCtrlVAsync();
+                SetStatus($"已将 {item.Format} 表情自动粘贴到聊天框");
             }
         }
     }
@@ -1781,6 +1940,13 @@ public partial class MainWindow : Window
                 NativeMethods.UnregisterHotKey(hwnd, HotkeyIdToggle);
                 NativeMethods.UnregisterHotKey(hwnd, HotkeyIdGrab);
             }
+            if (_foregroundHook != IntPtr.Zero)
+            {
+                NativeMethods.UnhookWinEvent(_foregroundHook);
+                _foregroundHook = IntPtr.Zero;
+            }
+            try { _recentEmojiRefreshCts?.Cancel(); } catch { }
+            _recentEmojiRefreshCts?.Dispose();
             _hwndSource?.RemoveHook(WndProc);
             _webDavAutoSync.Dispose();
             _lanSyncServer.Dispose();
