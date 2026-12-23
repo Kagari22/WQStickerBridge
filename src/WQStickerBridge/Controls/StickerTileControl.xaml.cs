@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using WQStickerBridge.Helpers;
 using WQStickerBridge.Models;
 using WQStickerBridge.Services;
@@ -174,27 +175,53 @@ public partial class StickerTileControl : System.Windows.Controls.UserControl
         }
     }
 
+    private static SolidColorBrush MakeFrozen(byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    private static readonly SolidColorBrush HoverBorderBrush = MakeFrozen(56, 189, 248);
+    private static readonly SolidColorBrush HoverBgBrush = MakeFrozen(31, 41, 58);
+    private static readonly SolidColorBrush NormalBorderBrush = MakeFrozen(39, 50, 71);
+    private static readonly SolidColorBrush NormalBgBrush = MakeFrozen(24, 31, 45);
+    private static readonly IEasingFunction EaseOut = CreateFrozenEase();
+
+    private static IEasingFunction CreateFrozenEase()
+    {
+        var e = new CubicEase { EasingMode = EasingMode.EaseOut };
+        e.Freeze();
+        return e;
+    }
+
     private void OnTileMouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        CardBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(18, 183, 245));
-        CardBorder.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(34, 40, 51));
-        CardScale.ScaleX = 1.03;
-        CardScale.ScaleY = 1.03;
-        DragHintOverlay.Opacity = 1.0;
-        FavoriteBtn.Opacity = 1.0;
+        CardBorder.BorderBrush = HoverBorderBrush;
+        CardBorder.Background = HoverBgBrush;
+        AnimateHover(scale: 1.045, glowBlur: 14, glowOpacity: 0.36, captionOpacity: 1.0, favOpacity: 1.0);
         UpdateGifPlayback(true);
     }
 
     private void OnTileMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
         _isMouseDown = false;
-        CardBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 48, 60));
-        CardBorder.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(29, 33, 41));
-        CardScale.ScaleX = 1.0;
-        CardScale.ScaleY = 1.0;
-        DragHintOverlay.Opacity = 0.0;
-        FavoriteBtn.Opacity = Sticker?.IsFavorite == true ? 1.0 : 0.0;
+        CardBorder.BorderBrush = NormalBorderBrush;
+        CardBorder.Background = NormalBgBrush;
+        double favTarget = Sticker?.IsFavorite == true ? 1.0 : 0.0;
+        AnimateHover(scale: 1.0, glowBlur: 0, glowOpacity: 0.0, captionOpacity: 0.0, favOpacity: favTarget);
         UpdateGifPlayback(false);
+    }
+
+    private void AnimateHover(double scale, double glowBlur, double glowOpacity, double captionOpacity, double favOpacity)
+    {
+        var dur = TimeSpan.FromMilliseconds(140);
+        CardScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(scale, dur) { EasingFunction = EaseOut });
+        CardScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(scale, dur) { EasingFunction = EaseOut });
+        CardGlow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(glowBlur, dur) { EasingFunction = EaseOut });
+        CardGlow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty, new DoubleAnimation(glowOpacity, dur) { EasingFunction = EaseOut });
+        DragHintOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(captionOpacity, dur) { EasingFunction = EaseOut });
+        FavoriteBtn.BeginAnimation(OpacityProperty, new DoubleAnimation(favOpacity, dur) { EasingFunction = EaseOut });
     }
 
     private void OnTilePreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)

@@ -568,17 +568,20 @@ public partial class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
 
+        var scale = new ScaleTransform(1.0, 1.0);
         var tile = new System.Windows.Controls.Border
         {
             Child = glyph,
-            Width = 44,
-            Height = 44,
+            Width = 46,
+            Height = 46,
             Margin = new Thickness(3),
-            CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(28, 33, 42)),
-            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 48, 60)),
+            CornerRadius = new CornerRadius(11),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(24, 31, 45)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(39, 50, 71)),
             BorderThickness = new Thickness(1),
             Cursor = System.Windows.Input.Cursors.Hand,
+            RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
+            RenderTransform = scale,
             ToolTip = $"{entry.Glyph}  {entry.Name}\n单击复制 · 按住拖入聊天框 · 双击自动粘贴"
         };
 
@@ -588,15 +591,21 @@ public partial class MainWindow : Window
 
         tile.MouseEnter += (_, _) =>
         {
-            tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(38, 46, 60));
-            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(18, 183, 245));
+            tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(33, 45, 65));
+            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
+            var anim = new System.Windows.Media.Animation.DoubleAnimation(1.08, TimeSpan.FromMilliseconds(110));
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
         };
 
         tile.MouseLeave += (_, _) =>
         {
             isMouseDown = false;
-            tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(28, 33, 42));
-            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 48, 60));
+            tile.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(24, 31, 45));
+            tile.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(39, 50, 71));
+            var anim = new System.Windows.Media.Animation.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(110));
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
         };
 
         tile.PreviewMouseLeftButtonDown += (_, e) =>

@@ -15,128 +15,159 @@
              Drop="OnTileDrop">
 
     <UserControl.ContextMenu>
-        <ContextMenu Background="#1E222B" Foreground="#E8ECF4" BorderBrush="#323946">
+        <ContextMenu>
             <MenuItem Header="⬆️ 移到最前" Click="OnMenuMoveToFrontClick" />
             <MenuItem Header="⬅️ 向前移动" Click="OnMenuMovePrevClick" />
             <MenuItem Header="➡️ 向后移动" Click="OnMenuMoveNextClick" />
-            <Separator Background="#2F3542" />
+            <Separator />
             <MenuItem Header="👁️ 用默认看图软件打开" Click="OnMenuOpenViewerClick" />
             <MenuItem Header="📋 复制表情 (QQ动图兼容)" Click="OnMenuCopyClick" />
             <MenuItem x:Name="FavoriteMenuItem" Header="⭐ 收藏 / 取消收藏" Click="OnMenuFavoriteClick" />
             <MenuItem Header="✏️ 重命名 / 编辑标签" Click="OnMenuEditClick" />
-            <Separator Background="#2F3542" />
+            <Separator />
             <MenuItem Header="📂 在资源管理器中定位" Click="OnMenuOpenLocationClick" />
-            <MenuItem Header="🗑️ 从表情库删除" Click="OnMenuDeleteClick" Foreground="#FF6B6B" />
+            <MenuItem Header="🗑️ 从表情库删除" Click="OnMenuDeleteClick" Foreground="#FB7185" />
         </ContextMenu>
     </UserControl.ContextMenu>
 
     <Grid>
-        <!-- Left insertion indicator for drag-to-reorder -->
+        <!-- Luminous Left insertion indicator for drag-to-reorder -->
         <Border x:Name="LeftDropIndicator"
                 Width="3.5"
                 HorizontalAlignment="Left"
-                Margin="-3,4,0,4"
+                Margin="-3.5,4,0,4"
                 CornerRadius="2"
-                Background="#12B7F5"
                 Visibility="Collapsed"
                 Panel.ZIndex="10"
-                IsHitTestVisible="False" />
+                IsHitTestVisible="False">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#10B981" Offset="0" />
+                    <GradientStop Color="#38BDF8" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.8" Color="#38BDF8" />
+            </Border.Effect>
+        </Border>
 
-        <!-- Right insertion indicator for drag-to-reorder -->
+        <!-- Luminous Right insertion indicator for drag-to-reorder -->
         <Border x:Name="RightDropIndicator"
                 Width="3.5"
                 HorizontalAlignment="Right"
-                Margin="0,4,-3,4"
+                Margin="0,4,-3.5,4"
                 CornerRadius="2"
-                Background="#12B7F5"
                 Visibility="Collapsed"
                 Panel.ZIndex="10"
-                IsHitTestVisible="False" />
+                IsHitTestVisible="False">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#10B981" Offset="0" />
+                    <GradientStop Color="#38BDF8" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.8" Color="#38BDF8" />
+            </Border.Effect>
+        </Border>
 
         <Border x:Name="CardBorder"
-            CornerRadius="12"
-            Background="#1D2129"
-            BorderBrush="#2A303C"
-            BorderThickness="1.2"
-            SnapsToDevicePixels="True"
-            RenderTransformOrigin="0.5,0.5">
-        <Border.RenderTransform>
-            <ScaleTransform x:Name="CardScale" ScaleX="1" ScaleY="1" />
-        </Border.RenderTransform>
+                CornerRadius="13"
+                Background="#181F2D"
+                BorderBrush="#273247"
+                BorderThickness="1.2"
+                SnapsToDevicePixels="True"
+                RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform>
+                <ScaleTransform x:Name="CardScale" ScaleX="1" ScaleY="1" />
+            </Border.RenderTransform>
+            <Border.Effect>
+                <DropShadowEffect x:Name="CardGlow" BlurRadius="0" ShadowDepth="0" Opacity="0" Color="#38BDF8" />
+            </Border.Effect>
 
-        <Grid Margin="5">
-            <!-- Static Thumbnail (always fast, unlocked) -->
-            <Image x:Name="ThumbImage"
-                   Stretch="Uniform"
-                   RenderOptions.BitmapScalingMode="HighQuality"
-                   SnapsToDevicePixels="True" />
+            <Grid Margin="5">
+                <!-- Static Thumbnail (always fast, unlocked) -->
+                <Image x:Name="ThumbImage"
+                       Stretch="Uniform"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       SnapsToDevicePixels="True" />
 
-            <!-- Animated GIF overlay (activated on hover or AlwaysPlay) -->
-            <Image x:Name="AnimatedImage"
-                   Stretch="Uniform"
-                   Visibility="Collapsed"
-                   gif:AnimationBehavior.RepeatBehavior="Forever"
-                   RenderOptions.BitmapScalingMode="HighQuality"
-                   SnapsToDevicePixels="True" />
+                <!-- Animated GIF overlay (activated on hover or AlwaysPlay) -->
+                <Image x:Name="AnimatedImage"
+                       Stretch="Uniform"
+                       Visibility="Collapsed"
+                       gif:AnimationBehavior.RepeatBehavior="Forever"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       SnapsToDevicePixels="True" />
 
-            <!-- GIF Badge (top-left) -->
-            <Border x:Name="GifBadge"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Top"
-                    Background="#D907C160"
-                    CornerRadius="5"
-                    Padding="4,1"
-                    Visibility="Collapsed">
-                <TextBlock Text="GIF"
-                           FontSize="9"
-                           FontWeight="Bold"
-                           Foreground="White" />
-            </Border>
+                <!-- Crisp Gradient GIF Badge (top-left) -->
+                <Border x:Name="GifBadge"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        CornerRadius="5"
+                        Padding="4.5,1"
+                        Visibility="Collapsed">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#E610B981" Offset="0" />
+                            <GradientStop Color="#E60891B2" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                    <TextBlock Text="GIF"
+                               FontSize="8.5"
+                               FontWeight="Bold"
+                               Foreground="White" />
+                </Border>
 
-            <!-- Favorite Button (top-right) -->
-            <Button x:Name="FavoriteBtn"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Top"
-                    Width="22"
-                    Height="22"
-                    Padding="0"
-                    BorderThickness="0"
-                    Background="#AA14171D"
-                    Foreground="#FFD166"
-                    FontSize="12"
-                    Cursor="Hand"
-                    Opacity="0"
-                    Click="OnFavoriteButtonClick"
-                    ToolTip="收藏 / 取消收藏">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}"
-                                CornerRadius="11"
-                                SnapsToDevicePixels="True">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                    </ControlTemplate>
-                </Button.Template>
-                <TextBlock x:Name="FavoriteIcon" Text="☆" Margin="0,-1,0,0" />
-            </Button>
+                <!-- Frosted Circular Favorite Button (top-right) -->
+                <Button x:Name="FavoriteBtn"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Width="22"
+                        Height="22"
+                        Padding="0"
+                        BorderThickness="0"
+                        Background="#C4121722"
+                        Foreground="#FBBF24"
+                        FontSize="12"
+                        Cursor="Hand"
+                        Opacity="0"
+                        Click="OnFavoriteButtonClick"
+                        ToolTip="收藏 / 取消收藏">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}"
+                                    BorderBrush="#40FFFFFF"
+                                    BorderThickness="0.6"
+                                    CornerRadius="11"
+                                    SnapsToDevicePixels="True">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <TextBlock x:Name="FavoriteIcon" Text="☆" Margin="0,-1,0,0" />
+                </Button>
 
-            <!-- Drag hint pill on hover (bottom) -->
-            <Border x:Name="DragHintOverlay"
-                    VerticalAlignment="Bottom"
-                    HorizontalAlignment="Stretch"
-                    Background="#CC14171D"
-                    CornerRadius="6"
-                    Padding="3,2"
-                    Opacity="0"
-                    IsHitTestVisible="False">
-                <TextBlock x:Name="CaptionText"
-                           Text="按住拖进QQ"
-                           FontSize="9.5"
-                           Foreground="#DCE6F5"
-                           TextTrimming="CharacterEllipsis"
-                           HorizontalAlignment="Center" />
-            </Border>
-        </Grid>
-    </Border>
+                <!-- Frosted Drag Hint Pill on Hover (bottom) -->
+                <Border x:Name="DragHintOverlay"
+                        VerticalAlignment="Bottom"
+                        HorizontalAlignment="Stretch"
+                        Background="#DC111724"
+                        BorderBrush="#334563"
+                        BorderThickness="0.6"
+                        CornerRadius="6"
+                        Padding="4,2"
+                        Opacity="0"
+                        IsHitTestVisible="False">
+                    <TextBlock x:Name="CaptionText"
+                               Text="按住拖进QQ"
+                               FontSize="9.5"
+                               FontWeight="Medium"
+                               Foreground="#E6EFFB"
+                               TextTrimming="CharacterEllipsis"
+                               HorizontalAlignment="Center" />
+                </Border>
+            </Grid>
+        </Border>
     </Grid>
 </UserControl>

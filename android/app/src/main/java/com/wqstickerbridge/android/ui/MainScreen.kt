@@ -133,117 +133,185 @@ fun MainScreen(
         containerColor = WQColors.BgCanvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(WQColors.BgSurface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF141D2B), WQColors.BgSurface)
+                        )
+                    )
             ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_wq_logo),
-                    contentDescription = "WQ表情桥",
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "WQ表情桥",
-                        color = WQColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (pairing.isConfigured) {
-                            "已配对 ${pairing.pcName.ifBlank { pairing.host }} · 共 ${stickers.size} 个表情"
-                        } else {
-                            "安卓伴侣版 · 共 ${stickers.size} 个表情"
-                        },
-                        color = WQColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Quick floating overlay pill
+                // Aurora top accent line
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (overlayRunning) Color(0xFF143C2E) else WQColors.BgCard)
-                        .border(
-                            1.dp,
-                            if (overlayRunning) WQColors.AccentEmerald else WQColors.BorderSubtle,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .clickable { onToggleOverlay(!overlayRunning) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Widgets,
-                            contentDescription = "悬浮球",
-                            tint = if (overlayRunning) WQColors.AccentEmerald else WQColors.TextSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (overlayRunning) "悬浮中" else "悬浮球",
-                            color = if (overlayRunning) Color(0xFF6EE7B7) else WQColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(8.dp))
-
-                // Quick Import button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .fillMaxWidth()
+                        .height(2.dp)
                         .background(
-                            Brush.horizontalGradient(listOf(WQColors.AccentEmerald, WQColors.AccentCyan))
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    WQColors.AccentEmerald,
+                                    WQColors.AccentCyan,
+                                    WQColors.AccentSky,
+                                    Color.Transparent
+                                )
+                            )
                         )
-                        .clickable { onPickImages() }
-                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Add, contentDescription = "导入", tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(2.dp))
-                        Text("导入", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    // Glowing icon badge
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF182636))
+                            .border(
+                                1.dp,
+                                Brush.linearGradient(listOf(WQColors.AccentEmerald, WQColors.AccentSky)),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_wq_logo),
+                            contentDescription = "WQ表情桥",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(7.dp))
+                        )
+                    }
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "WQ表情桥",
+                            color = WQColors.TextPrimary,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (pairing.isConfigured) WQColors.AccentEmerald else WQColors.TextMuted)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (pairing.isConfigured) {
+                                    "${pairing.pcName.ifBlank { pairing.host }} · ${stickers.size} 个表情"
+                                } else {
+                                    "共 ${stickers.size} 个本地表情"
+                                },
+                                color = WQColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Quick floating overlay pill
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (overlayRunning) Color(0xFF12372A) else WQColors.BgCard)
+                            .border(
+                                1.dp,
+                                if (overlayRunning) WQColors.AccentEmerald else WQColors.BorderSubtle,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onToggleOverlay(!overlayRunning) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Widgets,
+                                contentDescription = "悬浮球",
+                                tint = if (overlayRunning) WQColors.AccentEmerald else WQColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (overlayRunning) "悬浮中" else "悬浮球",
+                                color = if (overlayRunning) Color(0xFF6EE7B7) else WQColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+
+                    // Aurora Import CTA
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                Brush.horizontalGradient(listOf(WQColors.AccentEmerald, WQColors.AccentCyan))
+                            )
+                            .clickable { onPickImages() }
+                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Add, contentDescription = "导入", tint = Color.White, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("导入", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(WQColors.BorderSubtle.copy(alpha = 0.7f))
+                )
             }
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = WQColors.BgSurface,
-                tonalElevation = 0.dp
-            ) {
-                NavigationBarItem(
-                    selected = currentTab == 0,
-                    onClick = { currentTab = 0 },
-                    icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = "表情库") },
-                    label = { Text("表情库") },
-                    colors = navItemColors()
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(WQColors.BorderSubtle.copy(alpha = 0.7f))
                 )
-                NavigationBarItem(
-                    selected = currentTab == 1,
-                    onClick = { currentTab = 1 },
-                    icon = { Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji") },
-                    label = { Text("Emoji") },
-                    colors = navItemColors()
-                )
-                NavigationBarItem(
-                    selected = currentTab == 2,
-                    onClick = { currentTab = 2 },
-                    icon = { Icon(Icons.Default.Sync, contentDescription = "电脑同步") },
-                    label = { Text("电脑同步") },
-                    colors = navItemColors()
-                )
+                NavigationBar(
+                    containerColor = WQColors.BgSurface,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = currentTab == 0,
+                        onClick = { currentTab = 0 },
+                        icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = "表情库") },
+                        label = { Text("表情库", fontSize = 11.5.sp) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 1,
+                        onClick = { currentTab = 1 },
+                        icon = { Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji") },
+                        label = { Text("Emoji", fontSize = 11.5.sp) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 2,
+                        onClick = { currentTab = 2 },
+                        icon = { Icon(Icons.Default.Sync, contentDescription = "电脑同步") },
+                        label = { Text("电脑同步", fontSize = 11.5.sp) },
+                        colors = navItemColors()
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -338,7 +406,7 @@ fun MainScreen(
         AlertDialog(
             onDismissRequest = { editingSticker = null },
             containerColor = WQColors.BgCard,
-            title = { Text("编辑表情名称与标签", color = WQColors.TextPrimary, fontSize = 16.sp) },
+            title = { Text("编辑表情名称与标签", color = WQColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -425,17 +493,27 @@ private fun StickersTab(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(13.dp),
                 colors = darkFieldColors(),
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isPaired) Color(0xFF153447) else WQColors.BgCard)
-                    .border(1.dp, if (isPaired) WQColors.AccentSky else WQColors.BorderSubtle, RoundedCornerShape(12.dp))
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        if (isPaired) {
+                            Brush.linearGradient(listOf(Color(0xFF14354B), Color(0xFF122C3E)))
+                        } else {
+                            Brush.linearGradient(listOf(WQColors.BgCard, WQColors.BgCard))
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (isPaired) WQColors.AccentSky.copy(alpha = 0.7f) else WQColors.BorderSubtle,
+                        RoundedCornerShape(13.dp)
+                    )
                     .clickable(enabled = !isSyncing) { onQuickSync() },
                 contentAlignment = Alignment.Center
             ) {
@@ -447,61 +525,101 @@ private fun StickersTab(
             }
         }
 
-        // Filter Chips
-        Row(
+        // Recessed Segmented Filter Pill Tray
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(WQColors.BgRecessed)
+                .border(1.dp, WQColors.BorderSubtle.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                .padding(4.dp)
         ) {
-            StickerFilterTab.entries.forEach { tab ->
-                val selected = filter == tab
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) Color(0xFF1D3448) else WQColors.BgCard)
-                        .border(
-                            1.dp,
-                            if (selected) WQColors.AccentSky else WQColors.BorderSubtle,
-                            RoundedCornerShape(10.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StickerFilterTab.entries.forEach { tab ->
+                    val selected = filter == tab
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (selected) {
+                                    Brush.horizontalGradient(listOf(Color(0xFF1A3A4E), Color(0xFF183146)))
+                                } else {
+                                    Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (selected) Color(0xFF2E648A) else Color.Transparent,
+                                RoundedCornerShape(9.dp)
+                            )
+                            .clickable { viewModel.setFilter(tab) }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (selected) Color(0xFF7DD3FC) else WQColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                         )
-                        .clickable { viewModel.setFilter(tab) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = tab.label,
-                        color = if (selected) Color(0xFF7DD3FC) else WQColors.TextSecondary,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                    )
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(32.dp)
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(WQColors.BgSurface)
+                        .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(20.dp))
+                        .padding(24.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(62.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF182838))
+                            .border(
+                                1.dp,
+                                Brush.linearGradient(listOf(WQColors.AccentEmerald, WQColors.AccentSky)),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_wq_logo),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
                     Text(
-                        text = if (stickers.isEmpty()) "还没有表情包" else "没有匹配的表情",
+                        text = if (stickers.isEmpty()) "同步你的电脑表情库" else "没有找到匹配的表情",
                         color = WQColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (stickers.isEmpty()) {
-                            "打开电脑端 WQ表情桥 → 点击右上角 📱 手机同步，扫码即可把电脑表情全部同步到手机！"
+                            "打开电脑端 WQ表情桥 → 点击右上角 📱 手机同步，扫码即可把动图与静图一键同步到手机！"
                         } else {
-                            "试试换个关键词或切换分类标签"
+                            "试试换个关键词，或切换到「全部」查看所有表情"
                         },
                         color = WQColors.TextSecondary,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
                         textAlign = TextAlign.Center
                     )
                     if (stickers.isEmpty()) {
@@ -514,7 +632,7 @@ private fun StickersTab(
                             ) {
                                 Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("扫码同步电脑")
+                                Text("扫码同步电脑", fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
                                 onClick = onPickImages,
@@ -529,9 +647,9 @@ private fun StickersTab(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 104.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filtered, key = { it.id }) { item ->
@@ -547,9 +665,15 @@ private fun StickerTileCard(item: StickerItem, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(WQColors.BgCard)
-            .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(15.dp))
+            .background(
+                Brush.verticalGradient(listOf(Color(0xFF1D2638), WQColors.BgCard))
+            )
+            .border(
+                1.dp,
+                if (item.isFavorite) WQColors.AccentRose.copy(alpha = 0.45f) else WQColors.BorderSubtle,
+                RoundedCornerShape(15.dp)
+            )
             .clickable(onClick = onClick)
             .padding(6.dp)
     ) {
@@ -566,23 +690,32 @@ private fun StickerTileCard(item: StickerItem, onClick: () -> Unit) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(0xD910B981))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(Color(0xE610B981), Color(0xE60891B2)))
+                    )
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
             ) {
-                Text("GIF", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("GIF", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
             }
         }
 
         if (item.isFavorite) {
-            Icon(
-                Icons.Default.Favorite,
-                contentDescription = "已收藏",
-                tint = WQColors.AccentRose,
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(16.dp)
-            )
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xB80E1219)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Favorite,
+                    contentDescription = "已收藏",
+                    tint = WQColors.AccentRose,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
         }
     }
 }
@@ -602,16 +735,28 @@ private fun StickerDetailSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Preview showcase with soft aurora halo
         Box(
             modifier = Modifier
-                .size(170.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(WQColors.BgCard)
-                .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(18.dp))
-                .padding(10.dp),
+                .size(182.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.radialGradient(listOf(Color(0xFF1F3244), WQColors.BgCard))
+                )
+                .border(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(
+                            WQColors.AccentEmerald.copy(alpha = 0.55f),
+                            WQColors.AccentSky.copy(alpha = 0.55f)
+                        )
+                    ),
+                    RoundedCornerShape(22.dp)
+                )
+                .padding(12.dp),
             contentAlignment = Alignment.Center
         ) {
             AsyncImage(
@@ -622,35 +767,44 @@ private fun StickerDetailSheet(
             )
         }
 
-        Spacer(Modifier.height(10.dp))
-        Text(item.displayName, color = WQColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            text = "${item.format} · ${item.fileSizeText}" +
-                (if (item.width > 0) " · ${item.width}×${item.height}" else "") +
-                (if (item.tags.isNotBlank()) " · #${item.tags}" else ""),
-            color = WQColors.TextSecondary,
-            fontSize = 12.sp
-        )
+        Spacer(Modifier.height(12.dp))
+        Text(item.displayName, color = WQColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
 
-        Spacer(Modifier.height(16.dp))
-
-        // Primary one-tap send buttons
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = onSendQQ,
-                modifier = Modifier.weight(1f).height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = WQColors.QQBlue)
-            ) {
-                Text("发给 QQ", fontWeight = FontWeight.Bold, color = Color.White)
+        // Crisp metadata pills
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MetaBadgePill(item.format, if (item.isAnimated) WQColors.AccentEmerald else WQColors.AccentSky)
+            MetaBadgePill(item.fileSizeText, WQColors.TextSecondary)
+            if (item.width > 0) {
+                MetaBadgePill("${item.width}×${item.height}", WQColors.TextSecondary)
             }
-            Button(
-                onClick = onSendWeChat,
-                modifier = Modifier.weight(1f).height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = WQColors.WeChatGreen)
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // Hero Gradient Send Buttons
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Brush.horizontalGradient(listOf(WQColors.QQBlue, WQColors.QQBlueDeep)))
+                    .clickable(onClick = onSendQQ),
+                contentAlignment = Alignment.Center
             ) {
-                Text("发给微信", fontWeight = FontWeight.Bold, color = Color.White)
+                Text("发给 QQ", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = Color.White)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Brush.horizontalGradient(listOf(WQColors.WeChatGreen, WQColors.WeChatGreenDeep)))
+                    .clickable(onClick = onSendWeChat),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("发给微信", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = Color.White)
             }
         }
 
@@ -659,7 +813,7 @@ private fun StickerDetailSheet(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = onSaveGallery,
-                modifier = Modifier.weight(1f).height(42.dp),
+                modifier = Modifier.weight(1f).height(43.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = WQColors.TextPrimary)
@@ -668,7 +822,7 @@ private fun StickerDetailSheet(
             }
             OutlinedButton(
                 onClick = onShareMore,
-                modifier = Modifier.weight(1f).height(42.dp),
+                modifier = Modifier.weight(1f).height(43.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = WQColors.TextPrimary)
@@ -679,13 +833,14 @@ private fun StickerDetailSheet(
 
         Spacer(Modifier.height(14.dp))
 
-        // Management actions
+        // Management dock
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(WQColors.BgCard)
-                .padding(vertical = 6.dp),
+                .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(14.dp))
+                .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             SheetMiniAction(
@@ -704,6 +859,19 @@ private fun StickerDetailSheet(
 }
 
 @Composable
+private fun MetaBadgePill(text: String, tint: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(WQColors.BgCard)
+            .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(7.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(text, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
 private fun SheetMiniAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
@@ -713,12 +881,12 @@ private fun SheetMiniAction(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(3.dp))
         Text(label, color = WQColors.TextSecondary, fontSize = 11.sp)
     }
 }
@@ -749,7 +917,7 @@ private fun EmojiTab(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(13.dp),
             colors = darkFieldColors(),
             modifier = Modifier
                 .fillMaxWidth()
@@ -761,61 +929,68 @@ private fun EmojiTab(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             CommonEmojiCatalog.categories.forEach { cat ->
                 val selected = category == cat
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) Color(0xFF143C2E) else WQColors.BgCard)
+                        .background(if (selected) Color(0xFF12392D) else WQColors.BgCard)
                         .border(
                             1.dp,
                             if (selected) WQColors.AccentEmerald else WQColors.BorderSubtle,
                             RoundedCornerShape(10.dp)
                         )
                         .clickable { viewModel.setEmojiCategory(cat) }
-                        .padding(horizontal = 13.dp, vertical = 6.dp)
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
                 ) {
                     Text(
                         text = cat,
                         color = if (selected) Color(0xFF6EE7B7) else WQColors.TextSecondary,
-                        fontSize = 12.5.sp
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
             }
         }
 
         Text(
-            text = "点击任意 Emoji 一键复制（与桌面端 142 个 Emoji 同步）",
+            text = "点击任意 Emoji 秒复制到剪贴板（与桌面端 142 个 Emoji 同步）",
             color = WQColors.TextMuted,
             fontSize = 11.5.sp,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
         LazyVerticalGrid(
-            columns = GridCells.Fixed(6),
+            columns = GridCells.Fixed(5),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(entries, key = { it.glyph }) { entry ->
+                val isRecent = recentEmojis.contains(entry.glyph)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(WQColors.BgCard)
-                        .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF1D2638), WQColors.BgCard)))
+                        .border(
+                            1.dp,
+                            if (isRecent) WQColors.AccentEmerald.copy(alpha = 0.45f) else WQColors.BorderSubtle,
+                            RoundedCornerShape(13.dp)
+                        )
                         .clickable { viewModel.copyEmoji(entry.glyph) }
-                        .padding(vertical = 8.dp, horizontal = 2.dp)
+                        .padding(vertical = 10.dp, horizontal = 4.dp)
                 ) {
-                    Text(entry.glyph, fontSize = 24.sp)
+                    Text(entry.glyph, fontSize = 26.sp)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = entry.name,
-                        color = WQColors.TextMuted,
-                        fontSize = 9.sp,
+                        color = WQColors.TextSecondary,
+                        fontSize = 9.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -847,38 +1022,58 @@ private fun SyncTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Primary QR Scan Card
+        // 1. Aurora Glass QR Scan Hero Card
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(
-                    Brush.linearGradient(listOf(Color(0xFF0E4435), Color(0xFF0E394E)))
+                    Brush.linearGradient(listOf(Color(0xFF0E4738), Color(0xFF0D3A52), Color(0xFF122845)))
                 )
-                .border(1.dp, Color(0xFF1E6E5D), RoundedCornerShape(16.dp))
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(WQColors.AccentEmerald.copy(alpha = 0.8f), WQColors.AccentSky.copy(alpha = 0.8f))),
+                    RoundedCornerShape(18.dp)
+                )
                 .clickable(enabled = !isSyncing) { onScanQr() }
                 .padding(18.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x33FFFFFF)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.QrCodeScanner, contentDescription = "扫码", tint = Color.White, modifier = Modifier.size(26.dp))
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x2EFFFFFF)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "扫码", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("扫码连接电脑同步", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "局域网 Wi-Fi 直连 · 零服务器 · 秒传动图与 Emoji",
+                            color = Color(0xFFA7F3D0),
+                            fontSize = 12.sp
+                        )
+                    }
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("扫码连接电脑同步", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        "在电脑端 WQ表情桥点击右上角「📱」，用手机扫描二维码即可自动配对并双向同步表情",
-                        color = Color(0xFFD1FAE5),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x33091420))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("① 电脑点 📱", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
+                    Text("→", color = Color(0xFF6EE7B7), fontSize = 11.5.sp)
+                    Text("② 手机扫码", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
+                    Text("→", color = Color(0xFF6EE7B7), fontSize = 11.5.sp)
+                    Text("③ 自动双向同步", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
                 }
             }
         }
@@ -918,7 +1113,7 @@ private fun SyncTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (sum.success) Color(0xFF122B22) else Color(0xFF2D161A))
+                    .background(if (sum.success) Color(0xFF102A22) else Color(0xFF2D151B))
                     .border(
                         1.dp,
                         if (sum.success) WQColors.AccentEmerald else WQColors.AccentRose,
@@ -930,7 +1125,7 @@ private fun SyncTab(
                     Text(
                         text = if (sum.success) "✅ 与「${sum.pcDeviceName}」同步成功" else "⚠️ 同步失败",
                         color = if (sum.success) Color(0xFF6EE7B7) else Color(0xFFFDA4AF),
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         fontSize = 13.5.sp
                     )
                     Spacer(Modifier.height(4.dp))
@@ -958,10 +1153,10 @@ private fun SyncTab(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("局域网配对信息", color = WQColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("局域网配对信息", color = WQColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (pairing.lastSyncEpochMs > 0L) {
                     val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(pairing.lastSyncEpochMs))
-                    Text("上次同步 $timeStr", color = WQColors.TextMuted, fontSize = 11.sp)
+                    MetaBadgePill("上次 $timeStr", WQColors.AccentSky)
                 }
             }
 
@@ -970,6 +1165,7 @@ private fun SyncTab(
                 onValueChange = { hostInput = it },
                 label = { Text("电脑局域网 IP（如 192.168.1.5）") },
                 singleLine = true,
+                shape = RoundedCornerShape(11.dp),
                 colors = darkFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -980,6 +1176,7 @@ private fun SyncTab(
                     onValueChange = { portInput = it.filter(Char::isDigit).take(5) },
                     label = { Text("端口") },
                     singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = darkFieldColors(),
                     modifier = Modifier.weight(1f)
@@ -989,6 +1186,7 @@ private fun SyncTab(
                     onValueChange = { tokenInput = it.filter(Char::isDigit).take(6) },
                     label = { Text("6 位同步码") },
                     singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = darkFieldColors(),
                     modifier = Modifier.weight(1.2f)
@@ -999,7 +1197,7 @@ private fun SyncTab(
                 OutlinedButton(
                     onClick = { viewModel.testConnection(hostInput, portInput, tokenInput) },
                     enabled = !isSyncing,
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).height(45.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("测试连接", color = WQColors.TextPrimary)
@@ -1010,7 +1208,7 @@ private fun SyncTab(
                         viewModel.startBidirectionalSync()
                     },
                     enabled = !isSyncing,
-                    modifier = Modifier.weight(1.4f).height(44.dp),
+                    modifier = Modifier.weight(1.4f).height(45.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentEmerald)
                 ) {
@@ -1027,18 +1225,22 @@ private fun SyncTab(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(WQColors.BgCard)
-                .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(16.dp))
+                .border(
+                    1.dp,
+                    if (overlayRunning) WQColors.AccentEmerald.copy(alpha = 0.55f) else WQColors.BorderSubtle,
+                    RoundedCornerShape(16.dp)
+                )
                 .padding(16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("聊天悬浮球快捷面板", color = WQColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(3.dp))
+                    Text("聊天悬浮球快捷面板", color = WQColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "在 QQ / 微信聊天界面侧边显示悬浮球，点开一键发表情包或复制 Emoji，拖动自动贴边隐藏",
+                        "在 QQ / 微信聊天侧边显示可拖动贴边悬浮球，点开一键发表情包或秒复制常用 Emoji",
                         color = WQColors.TextSecondary,
                         fontSize = 12.sp,
-                        lineHeight = 17.sp
+                        lineHeight = 17.5.sp
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -1061,18 +1263,18 @@ private fun navItemColors() = NavigationBarItemDefaults.colors(
     selectedTextColor = WQColors.AccentEmerald,
     unselectedIconColor = WQColors.TextSecondary,
     unselectedTextColor = WQColors.TextSecondary,
-    indicatorColor = Color(0xFF183029)
+    indicatorColor = Color(0xFF143129)
 )
 
 @Composable
 private fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = WQColors.TextPrimary,
     unfocusedTextColor = WQColors.TextPrimary,
-    focusedBorderColor = WQColors.AccentEmerald,
+    focusedBorderColor = WQColors.AccentSky,
     unfocusedBorderColor = WQColors.BorderSubtle,
-    focusedLabelColor = WQColors.AccentEmerald,
+    focusedLabelColor = WQColors.AccentSky,
     unfocusedLabelColor = WQColors.TextSecondary,
-    cursorColor = WQColors.AccentEmerald,
+    cursorColor = WQColors.AccentSky,
     focusedContainerColor = WQColors.BgSurface,
     unfocusedContainerColor = WQColors.BgSurface
 )
