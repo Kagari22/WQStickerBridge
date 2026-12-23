@@ -43,6 +43,12 @@ public sealed class StickerLibraryService
     public string RootDirectory => _rootDir;
     public string StickersDirectory => _stickersDir;
 
+    /// <summary>
+    /// Raised whenever the local sticker library index is saved after any mutation (import, favorite, rename, reorder, delete).
+    /// Used by WebDavAutoSyncCoordinator to trigger 3-second debounced cloud push automatically.
+    /// </summary>
+    public event Action? LibraryMutated;
+
     public StickerLibraryService(string? customRootDir = null)
     {
         _rootDir = string.IsNullOrWhiteSpace(customRootDir)
@@ -797,6 +803,7 @@ public sealed class StickerLibraryService
             var json = JsonSerializer.Serialize(_itemsById.Values.ToList(), JsonOptions);
             File.WriteAllText(tmp, json);
             File.Move(tmp, _indexPath, overwrite: true);
+            LibraryMutated?.Invoke();
         }
         catch
         {

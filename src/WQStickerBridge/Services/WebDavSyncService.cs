@@ -64,6 +64,10 @@ public sealed class WebDavSyncService
 
     private readonly StickerLibraryService _libraryService;
     private readonly SettingsService _settingsService;
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
+
+    public string? LastKnownRemoteTag { get; private set; }
+    public bool IsSyncing => _syncGate.CurrentCount == 0;
 
     public event Action? LibraryUpdated;
 
@@ -128,6 +132,64 @@ public sealed class WebDavSyncService
         }
     }
 
+    public sealed record RemoteManifestProbe(bool Exists, string? ChangeTag, bool RateLimited, bool Reachable);
+
+    /// <summary>
+    /// Ultra-lightweight HEAD request on manifest.json (0 body bytes) to detect remote changes
+    /// without wasting traffic or tripping Jianguoyun free-tier rate limits.
+    /// </summary>
+    public async Task<RemoteManifestProbe> ProbeRemoteManifestAsync(WebDavConfig config, CancellationToken ct = default)
+    {
+        if (!config.IsConfigured)
+            return new RemoteManifestProbe(false, null, false, false);
+
+        using var client = CreateClient(config);
+        try
+        {
+            string manifestUrl = $"{config.BuildRootUrl()}/manifest.json";
+            using var req = new HttpRequestMessage(HttpMethod.Head, manifestUrl);
+            using var resp = await client.SendAsync(req, ct);
+
+            if ((int)resp.StatusCode == 429)
+                return new RemoteManifestProbe(false, null, RateLimited: true, Reachable: true);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+                return new RemoteManifestProbe(false, null, false, Reachable: true);
+            if (!resp.IsSuccessStatusCode)
+                return new RemoteManifestProbe(false, null, false, Reachable: false);
+
+            string? tag = ExtractChangeTag(resp);
+            return new RemoteManifestProbe(true, tag, false, Reachable: true);
+        }
+        catch
+        {
+            return new RemoteManifestProbe(false, null, false, Reachable: false);
+        }
+    }
+
+    /// <summary>
+    /// Polls remote manifest via lightweight HEAD; only runs a full bidirectional sync if the remote tag changed.
+    /// </summary>
+    public async Task<WebDavSyncResult?> SyncIfRemoteChangedAsync(WebDavConfig config, CancellationToken ct = default)
+    {
+        if (!config.IsConfigured || IsSyncing)
+            return null;
+
+        var probe = await ProbeRemoteManifestAsync(config, ct);
+        if (!probe.Reachable || probe.RateLimited)
+            return null;
+
+        // If remote doesn't exist yet or its ETag/Last-Modified differs from our last synced tag, sync!
+        if (!probe.Exists && LastKnownRemoteTag != null)
+            return null;
+        if (probe.Exists && !string.IsNullOrEmpty(probe.ChangeTag) &&
+            string.Equals(probe.ChangeTag, LastKnownRemoteTag, StringComparison.Ordinal))
+        {
+            return null; // Identical cloud state -> 0 bytes transferred!
+        }
+
+        return await SyncBidirectionalAsync(config, onProgress: null, ct: ct);
+    }
+
     public async Task<WebDavSyncResult> SyncBidirectionalAsync(
         WebDavConfig config,
         Action<string, int, int>? onProgress = null,
@@ -135,6 +197,9 @@ public sealed class WebDavSyncService
     {
         if (!config.IsConfigured)
             return new WebDavSyncResult(false, 0, 0, 0, "请先填写 WebDAV 配置");
+
+        if (!await _syncGate.WaitAsync(TimeSpan.FromSeconds(15), ct))
+            return new WebDavSyncResult(false, 0, 0, 0, "已有同步任务正在进行中，请稍候");
 
         using var client = CreateClient(config);
         try
@@ -303,6 +368,11 @@ public sealed class WebDavSyncService
             if (!manifestSaved)
                 return new WebDavSyncResult(false, downloaded, uploaded, skipped, "表情已传输，但写入云端 manifest.json 失败");
 
+            // Refresh our cached remote ETag/Last-Modified so the next 60s HEAD poll knows we're already up-to-date
+            var postProbe = await ProbeRemoteManifestAsync(config, ct);
+            if (postProbe.Exists && !string.IsNullOrEmpty(postProbe.ChangeTag))
+                LastKnownRemoteTag = postProbe.ChangeTag;
+
             if (downloaded > 0 || mergedEmojis.Count > 0)
                 LibraryUpdated?.Invoke();
 
@@ -321,6 +391,21 @@ public sealed class WebDavSyncService
         {
             return new WebDavSyncResult(false, 0, 0, 0, $"云同步失败：{ex.Message}");
         }
+        finally
+        {
+            _syncGate.Release();
+        }
+    }
+
+    private static string? ExtractChangeTag(HttpResponseMessage resp)
+    {
+        if (resp.Headers.ETag != null && !string.IsNullOrWhiteSpace(resp.Headers.ETag.Tag))
+            return resp.Headers.ETag.Tag.Trim();
+        if (resp.Content.Headers.LastModified.HasValue)
+            return resp.Content.Headers.LastModified.Value.ToUnixTimeSeconds().ToString();
+        if (resp.Content.Headers.ContentLength.HasValue)
+            return "len:" + resp.Content.Headers.ContentLength.Value;
+        return null;
     }
 
     private static HttpClient CreateClient(WebDavConfig config)

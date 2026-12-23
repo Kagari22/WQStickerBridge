@@ -50,8 +50,10 @@ public class AppSettings
     public string WebDavFolder { get; set; } = "WQStickerBridge";
     public string WebDavUsername { get; set; } = string.Empty;
     public string WebDavPassword { get; set; } = string.Empty;
-    public bool WebDavAutoSyncOnStartup { get; set; } = false;
+    public bool WebDavAutoSyncOnStartup { get; set; } = true;
+    public bool WebDavRealtimeSyncEnabled { get; set; } = true;
     public string PreferredSyncMode { get; set; } = "webdav";
+    public bool CheckUpdateOnStartup { get; set; } = true;
 
     public double WindowLeft { get; set; } = double.NaN;
     public double WindowTop { get; set; } = double.NaN;

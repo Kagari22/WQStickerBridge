@@ -3,4 +3,5 @@
     <files-path name="stickers" path="stickers/" />
     <files-path name="thumbs" path="thumbs/" />
     <cache-path name="share_cache" path="share/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

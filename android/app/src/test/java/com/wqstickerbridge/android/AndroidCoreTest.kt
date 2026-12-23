@@ -5,6 +5,7 @@ import com.wqstickerbridge.android.data.PairingQrParser
 import com.wqstickerbridge.android.data.QrParseResult
 import com.wqstickerbridge.android.data.StickerRepository
 import com.wqstickerbridge.android.data.WebDavConfig
+import com.wqstickerbridge.android.update.AppUpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -80,5 +81,23 @@ class AndroidCoreTest {
         val id = StickerRepository.sha256Prefix24("hello-wq".toByteArray())
         assertEquals(24, id.length)
         assertTrue(id.all { it in '0'..'9' || it in 'a'..'f' })
+    }
+
+    @Test
+    fun appUpdater_semVerAndMirrorChainWorkCleanly() {
+        assertTrue(AppUpdateManager.isNewerVersion("v1.8.0", "1.7.0"))
+        assertTrue(AppUpdateManager.isNewerVersion("v1.7.1", "1.7.0"))
+        assertFalse(AppUpdateManager.isNewerVersion("v1.7.0", "1.7.0"))
+        assertFalse(AppUpdateManager.isNewerVersion("v1.6.9", "1.7.0"))
+
+        val urls = AppUpdateManager.buildDownloadCandidates("https://github.com/Kagari22/WQStickerBridge/releases/download/v1.7.0/WQStickerBridge-Android.apk")
+        assertEquals(3, urls.size)
+        assertTrue(urls[1].second.contains("ghfast.top"))
+
+        val sampleJson = """{"tag_name":"v1.8.0","body":"new stuff","html_url":"https://github.com/x","assets":[{"name":"WQStickerBridge-Android.apk","browser_download_url":"https://github.com/a.apk","size":12000000}]}"""
+        val parsed = AppUpdateManager.parseReleaseJson(sampleJson)
+        assertNotNull(parsed)
+        assertEquals("1.8.0", parsed!!.versionName)
+        assertEquals("https://github.com/a.apk", parsed.apkDownloadUrl)
     }
 }

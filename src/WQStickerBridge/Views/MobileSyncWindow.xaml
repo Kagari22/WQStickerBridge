@@ -364,6 +364,13 @@
                                 </Grid>
                             </Border>
 
+                            <CheckBox x:Name="WebDavRealtimeSyncCheckBox"
+                                      Content="开启实时自动云同步（新增/改动 3 秒自动上云，每 60 秒静默拉取手机新表情）"
+                                      FontSize="12"
+                                      Margin="2,0,0,8"
+                                      Checked="OnWebDavRealtimeSyncChanged"
+                                      Unchecked="OnWebDavRealtimeSyncChanged" />
+
                             <CheckBox x:Name="WebDavAutoSyncCheckBox"
                                       Content="桌面端启动时自动执行一次 WebDAV 云同步"
                                       FontSize="12"

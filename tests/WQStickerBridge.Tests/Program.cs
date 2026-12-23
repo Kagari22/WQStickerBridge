@@ -915,12 +915,20 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
                         davFiles[path] = body;
                         await Send(201, "Created");
                     }
-                    else if (method == "GET")
+                    else if (method == "GET" || method == "HEAD")
                     {
                         if (davFiles.TryGetValue(path, out var data))
-                            await Send(200, "OK", data);
+                        {
+                            string etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..12]}\"";
+                            var hdr = $"HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n";
+                            await st.WriteAsync(System.Text.Encoding.ASCII.GetBytes(hdr));
+                            if (method == "GET" && data.Length > 0) await st.WriteAsync(data);
+                            await st.FlushAsync();
+                        }
                         else
+                        {
                             await Send(404, "Not Found");
+                        }
                     }
                     else
                     {
@@ -984,6 +992,13 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
         string davQr = WebDavSyncService.BuildConfigQrPayload(goodCfg);
         Assert(davQr.Contains("\"type\":\"webdav\"") && davQr.Contains("app-secret-16"),
             "WebDavSyncService.BuildConfigQrPayload encodes type=webdav & credentials cleanly");
+
+        // Lightweight HEAD probe + ETag skip check (zero body bytes when unchanged!)
+        var probeA = davA.ProbeRemoteManifestAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(probeA.Exists && !string.IsNullOrEmpty(probeA.ChangeTag),
+            $"WebDAV HEAD manifest.json returns ETag cleanly ({probeA.ChangeTag})");
+        var skipResult = davA.SyncIfRemoteChangedAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(skipResult == null, "WebDAV SyncIfRemoteChangedAsync skips full sync when remote ETag is unchanged");
     }
     finally
     {
@@ -992,6 +1007,14 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
         try { Directory.Delete(tmpDavA, recursive: true); } catch { }
         try { Directory.Delete(tmpDavB, recursive: true); } catch { }
     }
+}
+
+// 29. AppUpdateService SemVer comparison
+{
+    Assert(AppUpdateService.IsNewerVersion("v1.8.0", "1.7.0"), "SemVer v1.8.0 > 1.7.0");
+    Assert(AppUpdateService.IsNewerVersion("v1.7.1", "1.7.0"), "SemVer v1.7.1 > 1.7.0");
+    Assert(!AppUpdateService.IsNewerVersion("v1.7.0", "1.7.0"), "SemVer v1.7.0 == 1.7.0 (not newer)");
+    Assert(!AppUpdateService.IsNewerVersion("v1.6.9", "1.7.0"), "SemVer v1.6.9 < 1.7.0");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

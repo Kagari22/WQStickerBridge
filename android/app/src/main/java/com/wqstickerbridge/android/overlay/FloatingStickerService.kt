@@ -33,10 +33,18 @@ import com.wqstickerbridge.android.R
 import com.wqstickerbridge.android.WQApp
 import com.wqstickerbridge.android.data.CommonEmojiCatalog
 import com.wqstickerbridge.android.data.StickerItem
+import com.wqstickerbridge.android.data.WebDavSyncEngine
 import com.wqstickerbridge.android.util.StickerShareHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 
@@ -49,13 +57,31 @@ class FloatingStickerService : Service() {
 
     private var showingEmojis = false
     private var sendTargetIsWeChat = false // false = QQ (default), true = WeChat
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val webDavSyncEngine = WebDavSyncEngine()
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         startForegroundNotification()
         showBubble()
+        startOverlayRealtimeSyncLoop()
         _isRunning.value = true
+    }
+
+    private fun startOverlayRealtimeSyncLoop() {
+        serviceScope.launch {
+            while (isActive) {
+                delay(60_000L)
+                val repo = (application as WQApp).repository
+                val dav = repo.webDavConfig.value
+                if (repo.autoRealtimeSync.value && dav.isConfigured) {
+                    runCatching {
+                        webDavSyncEngine.syncIfRemoteChanged(dav, repo)
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -67,6 +93,7 @@ class FloatingStickerService : Service() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         removePanel()
         removeBubble()
         _isRunning.value = false

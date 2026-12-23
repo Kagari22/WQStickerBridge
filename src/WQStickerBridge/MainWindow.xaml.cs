@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private readonly QQWindowTrackerService _qqTracker;
     private readonly LanSyncServerService _lanSyncServer;
     private readonly WebDavSyncService _webDavSyncService;
+    private readonly WebDavAutoSyncCoordinator _webDavAutoSync;
     private readonly TrayIconService _trayService;
     private readonly WeChatEnvironmentInfo _weChatEnv;
     private bool _isCapturingOverlay;
@@ -56,6 +57,7 @@ public partial class MainWindow : Window
         _qqTracker = new QQWindowTrackerService(Dispatcher);
         _lanSyncServer = new LanSyncServerService(_libraryService, _settingsService);
         _webDavSyncService = new WebDavSyncService(_libraryService, _settingsService);
+        _webDavAutoSync = new WebDavAutoSyncCoordinator(_webDavSyncService, _settingsService);
         _weChatEnv = WeChatPathDetector.Detect();
         _trayService = new TrayIconService(
             _settingsService.Current.AutoCaptureClipboard,
@@ -137,6 +139,23 @@ public partial class MainWindow : Window
                 LoadInitialStickers();
                 SetStatus("WebDAV 云同步已完成，表情库已自动刷新");
             });
+        };
+
+        _webDavAutoSync.AutoSyncCompleted += res =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (res.Downloaded > 0)
+                    LoadInitialStickers();
+                SetStatus($"☁️ 自动实时同步完成：下载 {res.Downloaded} 个 · 上传 {res.Uploaded} 个");
+            });
+        };
+
+        _libraryService.LibraryMutated += () =>
+        {
+            // Avoid loop when the mutation itself came from a WebDAV download
+            if (!_webDavSyncService.IsSyncing)
+                _webDavAutoSync.NotifyLocalChange();
         };
 
         _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);
@@ -239,19 +258,11 @@ public partial class MainWindow : Window
             UpdateMobileSyncVisual();
         }
 
-        if (_settingsService.Current.WebDavAutoSyncOnStartup)
+        _webDavAutoSync.Start();
+
+        if (_settingsService.Current.CheckUpdateOnStartup)
         {
-            var s = _settingsService.Current;
-            var cfg = new WebDavConfig(s.WebDavUrl, s.WebDavFolder, s.WebDavUsername, s.WebDavPassword);
-            if (cfg.IsConfigured)
-            {
-                _ = Task.Run(async () =>
-                {
-                    var res = await _webDavSyncService.SyncBidirectionalAsync(cfg);
-                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0))
-                        _ = Dispatcher.BeginInvoke(() => SetStatus(res.Message));
-                });
-            }
+            _ = CheckDesktopUpdateSilentlyAsync();
         }
 
         // Lazily backfill perceptual visual fingerprints for existing stickers in background
@@ -1702,6 +1713,22 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private async Task CheckDesktopUpdateSilentlyAsync()
+    {
+        try
+        {
+            var latest = await AppUpdateService.CheckLatestReleaseAsync();
+            if (latest != null && AppUpdateService.IsNewerVersion(latest.VersionNumber))
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    SetStatus($"🎉 发现新版本 {latest.TagName}（当前 v{AppUpdateService.CurrentVersion}），可在 GitHub Release 下载更新");
+                });
+            }
+        }
+        catch { }
+    }
+
     private void SetStatus(string message)
     {
         StatusText.Text = message;
@@ -1754,6 +1781,7 @@ public partial class MainWindow : Window
                 NativeMethods.UnregisterHotKey(hwnd, HotkeyIdGrab);
             }
             _hwndSource?.RemoveHook(WndProc);
+            _webDavAutoSync.Dispose();
             _lanSyncServer.Dispose();
             _qqTracker.Dispose();
             _folderSyncService.Dispose();

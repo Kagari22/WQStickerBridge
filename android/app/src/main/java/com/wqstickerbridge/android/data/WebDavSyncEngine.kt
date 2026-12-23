@@ -1,6 +1,7 @@
 package com.wqstickerbridge.android.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
@@ -30,8 +31,63 @@ class WebDavSyncEngine(
         .build()
 ) {
 
+    data class ManifestProbe(
+        val exists: Boolean,
+        val changeTag: String?,
+        val rateLimited: Boolean,
+        val reachable: Boolean
+    )
+
     private fun authHeader(config: WebDavConfig): String =
         Credentials.basic(config.username.trim(), config.password, StandardCharsets.UTF_8)
+
+    /**
+     * Ultra-lightweight HEAD check on manifest.json (0 body bytes) to detect PC uploads
+     * without wasting 5G data or hitting Jianguoyun rate limits.
+     */
+    suspend fun probeRemoteManifest(config: WebDavConfig): ManifestProbe = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) return@withContext ManifestProbe(false, null, false, false)
+        try {
+            val req = Request.Builder()
+                .url("${config.buildRootUrl()}/manifest.json")
+                .header("Authorization", authHeader(config))
+                .header("User-Agent", "WQStickerBridge-Android/1.7")
+                .head()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) return@withContext ManifestProbe(false, null, rateLimited = true, reachable = true)
+                if (resp.code == 404) return@withContext ManifestProbe(false, null, false, reachable = true)
+                if (!resp.isSuccessful) return@withContext ManifestProbe(false, null, false, reachable = false)
+                val tag = resp.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: resp.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: resp.header("Content-Length")?.let { "len:$it" }
+                ManifestProbe(exists = true, changeTag = tag, rateLimited = false, reachable = true)
+            }
+        } catch (_: Exception) {
+            ManifestProbe(false, null, false, false)
+        }
+    }
+
+    /**
+     * Checks remote ETag via HEAD first; skips full sync cleanly (0 traffic) if nothing changed on cloud.
+     */
+    suspend fun syncIfRemoteChanged(
+        config: WebDavConfig,
+        repository: StickerRepository,
+        forcePushLocal: Boolean = false,
+        onProgress: (SyncProgress) -> Unit = {}
+    ): SyncSummary? {
+        if (!config.isConfigured) return null
+        if (!forcePushLocal) {
+            val probe = probeRemoteManifest(config)
+            if (!probe.reachable || probe.rateLimited) return null
+            val lastTag = repository.getLastCloudTag()
+            if (probe.exists && !probe.changeTag.isNullOrEmpty() && probe.changeTag == lastTag) {
+                return null
+            }
+        }
+        return syncBidirectional(config, repository, onProgress)
+    }
 
     suspend fun testConnection(config: WebDavConfig): PingResult = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {
@@ -84,6 +140,10 @@ class WebDavSyncEngine(
     ): SyncSummary = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {
             return@withContext SyncSummary(success = false, errorMessage = "请先填写 WebDAV 地址、账号和应用密码")
+        }
+
+        if (!sharedSyncMutex.tryLock()) {
+            return@withContext SyncSummary(success = false, errorMessage = "已有同步任务正在进行中，请稍候")
         }
 
         try {
@@ -243,6 +303,12 @@ class WebDavSyncEngine(
 
             repository.saveWebDavConfig(config.copy(lastSyncEpochMs = System.currentTimeMillis()))
 
+            // Cache latest remote ETag so subsequent foreground/overlay HEAD checks transfer 0 bytes when unchanged
+            val postProbe = probeRemoteManifest(config)
+            if (postProbe.exists && !postProbe.changeTag.isNullOrEmpty()) {
+                repository.saveLastCloudTag(postProbe.changeTag)
+            }
+
             SyncSummary(
                 success = true,
                 pcDeviceName = "WebDAV 云盘",
@@ -255,7 +321,13 @@ class WebDavSyncEngine(
                 success = false,
                 errorMessage = "云同步失败：${e.localizedMessage ?: "请检查网络与 WebDAV 配置"}"
             )
+        } finally {
+            sharedSyncMutex.unlock()
         }
+    }
+
+    companion object {
+        private val sharedSyncMutex = Mutex()
     }
 
     private fun ensureDirectory(dirUrl: String, auth: String): String? {

@@ -9,12 +9,13 @@ obj/
 dist/*.pdb
 dist/*.lnk
 
-# Android Gradle build artifacts
+# Android Gradle build artifacts & private signing keys
 android/.gradle/
 android/local.properties
 android/build/
 android/app/build/
 android/.idea/
+android/signing/
 
 # Keep release binaries in dist/ tracked
 !dist/

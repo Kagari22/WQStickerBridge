@@ -1,9 +1,11 @@
 package com.wqstickerbridge.android.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.wqstickerbridge.android.BuildConfig
 import com.wqstickerbridge.android.WQApp
 import com.wqstickerbridge.android.data.LanSyncEngine
 import com.wqstickerbridge.android.data.PairingConfig
@@ -15,11 +17,18 @@ import com.wqstickerbridge.android.data.SyncProgress
 import com.wqstickerbridge.android.data.SyncSummary
 import com.wqstickerbridge.android.data.WebDavConfig
 import com.wqstickerbridge.android.data.WebDavSyncEngine
+import com.wqstickerbridge.android.update.AppUpdateManager
+import com.wqstickerbridge.android.update.DownloadProgress
+import com.wqstickerbridge.android.update.ReleaseUpdateInfo
 import com.wqstickerbridge.android.util.StickerShareHelper
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class StickerFilterTab(val label: String) {
     ALL("全部"),
@@ -34,12 +43,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = app.repository
     private val lanSyncEngine = LanSyncEngine()
     private val webDavSyncEngine = WebDavSyncEngine()
+    val updateManager = AppUpdateManager()
 
     val stickers: StateFlow<List<StickerItem>> = repo.stickers
     val recentEmojis: StateFlow<List<String>> = repo.recentEmojis
     val pairingConfig: StateFlow<PairingConfig> = repo.pairingConfig
     val webDavConfig: StateFlow<WebDavConfig> = repo.webDavConfig
     val preferredSyncMode: StateFlow<String> = repo.preferredSyncMode
+    val autoRealtimeSync: StateFlow<Boolean> = repo.autoRealtimeSync
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -68,18 +79,178 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    // --- Self-Update State ---
+    private val _availableUpdate = MutableStateFlow<ReleaseUpdateInfo?>(null)
+    val availableUpdate: StateFlow<ReleaseUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow<DownloadProgress?>(null)
+    val updateDownloadProgress: StateFlow<DownloadProgress?> = _updateDownloadProgress.asStateFlow()
+
+    private val _downloadedApk = MutableStateFlow<File?>(null)
+    val downloadedApk: StateFlow<File?> = _downloadedApk.asStateFlow()
+
+    private val _updateStatusText = MutableStateFlow("当前版本 v${BuildConfig.VERSION_NAME}")
+    val updateStatusText: StateFlow<String> = _updateStatusText.asStateFlow()
+
+    private var debouncedPushJob: Job? = null
+    private var lastAutoCheckMs = 0L
+
+    init {
+        // Silent startup update check + gentle foreground 60s HEAD cloud poll
+        checkForUpdate(silent = true)
+        startForegroundPollLoop()
+    }
+
+    private fun startForegroundPollLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(60_000L)
+                triggerLightweightRemoteCheck(silent = true)
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoCheckMs < 5_000L) return
+        lastAutoCheckMs = now
+        triggerLightweightRemoteCheck(silent = true)
+    }
+
+    private fun triggerLightweightRemoteCheck(silent: Boolean) {
+        if (_isSyncing.value) return
+        if (!repo.autoRealtimeSync.value) return
+        val dav = repo.webDavConfig.value
+        if (!dav.isConfigured) return
+
+        viewModelScope.launch {
+            val res = webDavSyncEngine.syncIfRemoteChanged(dav, repo, forcePushLocal = false)
+            if (res != null && res.success) {
+                _lastSyncSummary.value = res
+                if (res.downloadedCount > 0 || res.uploadedCount > 0) {
+                    _toastMessage.value = "☁️ 自动同步完成：新增下载 ${res.downloadedCount} 个，上传 ${res.uploadedCount} 个"
+                } else if (!silent) {
+                    _toastMessage.value = "云端已是最新"
+                }
+            }
+        }
+    }
+
+    private fun scheduleDebouncedCloudPush() {
+        if (!repo.autoRealtimeSync.value) return
+        val dav = repo.webDavConfig.value
+        if (!dav.isConfigured) return
+
+        debouncedPushJob?.cancel()
+        debouncedPushJob = viewModelScope.launch {
+            delay(2_500L)
+            if (_isSyncing.value) return@launch
+            val curDav = repo.webDavConfig.value
+            if (!repo.autoRealtimeSync.value || !curDav.isConfigured) return@launch
+
+            val res = webDavSyncEngine.syncBidirectional(curDav, repo)
+            if (res.success) {
+                _lastSyncSummary.value = res
+                if (res.uploadedCount > 0 || res.downloadedCount > 0) {
+                    _toastMessage.value = "☁️ 已自动云同步（上传 ${res.uploadedCount} · 下载 ${res.downloadedCount}）"
+                }
+            }
+        }
+    }
+
     fun setSearchQuery(q: String) { _searchQuery.value = q }
     fun setFilter(tab: StickerFilterTab) { _selectedFilter.value = tab }
     fun setEmojiSearch(q: String) { _emojiSearch.value = q }
     fun setEmojiCategory(cat: String) { _emojiCategory.value = cat }
     fun setPreferredSyncMode(mode: String) { repo.setPreferredSyncMode(mode) }
+    fun setAutoRealtimeSync(enabled: Boolean) {
+        repo.setAutoRealtimeSync(enabled)
+        _toastMessage.value = if (enabled) "已开启自动实时云同步" else "已关闭自动实时云同步"
+        if (enabled) triggerLightweightRemoteCheck(silent = true)
+    }
+
     fun consumeToast() { _toastMessage.value = null }
     fun showToast(msg: String) { _toastMessage.value = msg }
+    fun dismissUpdateDialog() { _showUpdateDialog.value = false }
+    fun openUpdateDialog() { if (_availableUpdate.value != null) _showUpdateDialog.value = true }
+
+    // --- Self-Update Actions ---
+
+    fun checkForUpdate(silent: Boolean) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            if (!silent) _updateStatusText.value = "正在检查 GitHub 最新版本..."
+
+            val res = updateManager.checkForUpdate(BuildConfig.VERSION_NAME)
+            _isCheckingUpdate.value = false
+
+            res.onSuccess { info ->
+                if (info != null) {
+                    _availableUpdate.value = info
+                    _showUpdateDialog.value = true
+                    _updateStatusText.value = "发现新版本 ${info.tagName}（${info.sizeText}）"
+                } else {
+                    _availableUpdate.value = null
+                    _updateStatusText.value = "已是最新版本 v${BuildConfig.VERSION_NAME}"
+                    if (!silent) _toastMessage.value = "✅ 当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+                }
+            }.onFailure { err ->
+                _updateStatusText.value = "当前版本 v${BuildConfig.VERSION_NAME}（检查更新失败）"
+                if (!silent) _toastMessage.value = "检查更新失败：${err.localizedMessage ?: "网络不可达"}"
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val info = _availableUpdate.value ?: return
+        if (_updateDownloadProgress.value != null) return
+
+        // If already downloaded this session, launch installer immediately
+        val readyApk = _downloadedApk.value
+        if (readyApk != null && readyApk.exists()) {
+            triggerInstall(context, readyApk)
+            return
+        }
+
+        viewModelScope.launch {
+            _updateDownloadProgress.value = DownloadProgress(0L, info.apkSizeBytes, "连接中")
+            val res = updateManager.downloadApk(context, info) { prog ->
+                _updateDownloadProgress.value = prog
+            }
+            _updateDownloadProgress.value = null
+
+            res.onSuccess { apkFile ->
+                _downloadedApk.value = apkFile
+                triggerInstall(context, apkFile)
+            }.onFailure { err ->
+                _toastMessage.value = "下载更新失败：${err.localizedMessage ?: "请稍后重试"}"
+            }
+        }
+    }
+
+    fun triggerInstall(context: Context, apkFile: File) {
+        if (!updateManager.canInstallPackages(context)) {
+            _toastMessage.value = "请先在系统设置中允许「WQ表情桥」安装未知应用，返回后再点安装"
+            updateManager.openInstallPermissionSettings(context)
+            return
+        }
+        updateManager.launchApkInstaller(context, apkFile)
+    }
+
+    // --- Sticker & Emoji Actions ---
 
     fun copyEmoji(glyph: String) {
         if (StickerShareHelper.copyEmojiToClipboard(app, glyph)) {
             repo.recordRecentEmoji(glyph)
             _toastMessage.value = "已复制 $glyph — 直接粘贴到 QQ / 微信"
+            scheduleDebouncedCloudPush()
         }
     }
 
@@ -91,10 +262,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (repo.importUri(uri) != null) count++
             }
             _toastMessage.value = if (count > 0) {
-                "已导入 $count 个表情到本地库，点「同步」即可自动回传电脑！"
+                if (repo.autoRealtimeSync.value && repo.webDavConfig.value.isConfigured) {
+                    "已导入 $count 个表情，正在自动同步到云端与电脑..."
+                } else {
+                    "已导入 $count 个表情到本地库，点「同步」可回传电脑！"
+                }
             } else {
                 "未能识别所选图片，请重试"
             }
+            if (count > 0) scheduleDebouncedCloudPush()
         }
     }
 
@@ -106,18 +282,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = repo.toggleFavorite(item.id) ?: return
         _toastMessage.value = if (updated.isFavorite) "已收藏「${updated.displayName}」" else "已取消收藏"
         pushMetaIfLanPaired(updated)
+        scheduleDebouncedCloudPush()
     }
 
     fun renameSticker(item: StickerItem, newName: String, newTags: String) {
         val updated = repo.rename(item.id, newName, newTags) ?: return
         _toastMessage.value = "已更新「${updated.displayName}」"
         pushMetaIfLanPaired(updated)
+        scheduleDebouncedCloudPush()
     }
 
     fun moveStickerToFront(item: StickerItem) {
         repo.moveToFront(item.id)
         _toastMessage.value = "已将「${item.displayName}」移到最前"
         pushMetaIfLanPaired(item, moveToFront = true)
+        scheduleDebouncedCloudPush()
     }
 
     fun deleteSticker(item: StickerItem) {
@@ -125,10 +304,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = "已从手机删除「${item.displayName}」"
     }
 
-    /**
-     * Automatically recognizes BOTH WebDAV QR codes (5G cross-network cloud sync)
-     * and LAN Wi-Fi QR codes from Desktop WQStickerBridge!
-     */
     fun handleQrScanResult(rawQr: String) {
         when (val parsed = PairingQrParser.parseAny(rawQr)) {
             is QrParseResult.WebDav -> {

@@ -13,10 +13,22 @@ android {
         applicationId = "com.wqstickerbridge.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 160
-        versionName = "1.6.0"
+        versionCode = 170
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            val jksFile = file("../signing/wq_release.jks")
+            if (jksFile.exists()) {
+                storeFile = jksFile
+                storePassword = System.getenv("WQ_STORE_PASS") ?: "WQStickerBridge2026!"
+                keyAlias = System.getenv("WQ_KEY_ALIAS") ?: "wqrelease"
+                keyPassword = System.getenv("WQ_KEY_PASS") ?: "WQStickerBridge2026!"
+            }
+        }
     }
 
     buildTypes {
@@ -26,8 +38,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign release with debug key by default so users can directly sideload the built APK
-            signingConfig = signingConfigs.getByName("debug")
+            // Use persistent release keystore when present so future OTA auto-updates preserve all app data
+            val jksFile = file("../signing/wq_release.jks")
+            signingConfig = if (jksFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

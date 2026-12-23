@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -122,6 +123,10 @@ fun MainScreen(
     val lastSummary by viewModel.lastSyncSummary.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val overlayRunning by FloatingStickerService.isRunning.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
+    val updateProgress by viewModel.updateDownloadProgress.collectAsState()
+    val downloadedApk by viewModel.downloadedApk.collectAsState()
 
     val anySyncConfigured = webDav.isConfigured || pairing.isConfigured
 
@@ -446,6 +451,85 @@ fun MainScreen(
             dismissButton = {
                 TextButton(onClick = { editingSticker = null }) {
                     Text("取消", color = WQColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    // OTA Auto-Update Dialog
+    if (showUpdateDialog && availableUpdate != null) {
+        val upd = availableUpdate!!
+        val isDownloading = updateProgress != null
+        AlertDialog(
+            onDismissRequest = { if (!isDownloading) viewModel.dismissUpdateDialog() },
+            containerColor = WQColors.BgCard,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = WQColors.AccentEmerald, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("发现新版本 ${upd.tagName}", color = WQColors.TextPrimary, fontSize = 16.5.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MetaBadgePill("安装包大小 ${upd.sizeText} · 覆盖升级保留全部表情", WQColors.AccentSky)
+                    Text(
+                        text = upd.releaseNotes.ifBlank { "包含体验优化与问题修复，建议升级。" }.take(420),
+                        color = WQColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    updateProgress?.let { prog ->
+                        Column {
+                            val pctText = if (prog.percent >= 0) "${prog.percent}%" else "下载中..."
+                            val mbDone = String.format("%.1f", prog.downloadedBytes / (1024.0 * 1024.0))
+                            val mbTotal = String.format("%.1f", prog.totalBytes / (1024.0 * 1024.0))
+                            Text(
+                                text = "正在下载（${prog.sourceLabel}）：$pctText · $mbDone / $mbTotal MB",
+                                color = WQColors.AccentEmerald,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            if (prog.percent >= 0) {
+                                LinearProgressIndicator(
+                                    progress = { prog.percent / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                    color = WQColors.AccentEmerald,
+                                    trackColor = WQColors.BgElevated
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                    color = WQColors.AccentEmerald,
+                                    trackColor = WQColors.BgElevated
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.downloadAndInstallUpdate(context) },
+                    enabled = !isDownloading,
+                    colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentEmerald)
+                ) {
+                    Text(
+                        when {
+                            isDownloading -> "下载中..."
+                            downloadedApk?.exists() == true -> "立即安装"
+                            else -> "立即下载更新"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                if (!isDownloading) {
+                    TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                        Text("稍后提醒", color = WQColors.TextSecondary)
+                    }
                 }
             }
         )
@@ -1022,6 +1106,10 @@ private fun SyncTab(
     val pairing by viewModel.pairingConfig.collectAsState()
     val webDav by viewModel.webDavConfig.collectAsState()
     val syncMode by viewModel.preferredSyncMode.collectAsState()
+    val autoRealtime by viewModel.autoRealtimeSync.collectAsState()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+    val updateStatus by viewModel.updateStatusText.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
 
     var davUrlInput by remember(webDav.baseUrl) { mutableStateOf(webDav.baseUrl) }
     var davFolderInput by remember(webDav.remoteFolder) { mutableStateOf(webDav.remoteFolder) }
@@ -1324,6 +1412,42 @@ private fun SyncTab(
                     lineHeight = 16.5.sp
                 )
             }
+
+            // 3A-2. Realtime Auto-Sync Toggle Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(WQColors.BgCard)
+                    .border(
+                        1.dp,
+                        if (autoRealtime) WQColors.AccentEmerald.copy(alpha = 0.55f) else WQColors.BorderSubtle,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("实时自动云同步", color = WQColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "打开/切回 App 秒级增量拉取电脑新表情；手机导入或收藏 2.5 秒自动上云；悬浮球开启时每 60 秒静默同步（仅查 ETag 几乎 0 流量）",
+                            color = WQColors.TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.5.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = autoRealtime,
+                        onCheckedChange = { viewModel.setAutoRealtimeSync(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = WQColors.AccentEmerald
+                        )
+                    )
+                }
+            }
         } else {
             // 3B. LAN Manual Pairing & One-Tap Sync Card
             Column(
@@ -1436,6 +1560,50 @@ private fun SyncTab(
                         checkedTrackColor = WQColors.AccentEmerald
                     )
                 )
+            }
+        }
+
+        // 5. Auto-Update Version Card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(WQColors.BgCard)
+                .border(
+                    1.dp,
+                    if (availableUpdate != null) WQColors.AccentSky.copy(alpha = 0.7f) else WQColors.BorderSubtle,
+                    RoundedCornerShape(16.dp)
+                )
+                .padding(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("应用版本与自动更新", color = WQColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = updateStatus,
+                        color = if (availableUpdate != null) WQColors.AccentEmerald else WQColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                if (availableUpdate != null) {
+                    Button(
+                        onClick = { viewModel.openUpdateDialog() },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentEmerald)
+                    ) {
+                        Text("立即更新", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { viewModel.checkForUpdate(silent = false) },
+                        enabled = !isCheckingUpdate,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (isCheckingUpdate) "检查中..." else "检查更新", color = WQColors.TextPrimary, fontSize = 12.5.sp)
+                    }
+                }
             }
         }
     }

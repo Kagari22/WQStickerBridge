@@ -44,6 +44,7 @@ public partial class MobileSyncWindow : Window
         WebDavFolderBox.Text = string.IsNullOrWhiteSpace(s.WebDavFolder) ? "WQStickerBridge" : s.WebDavFolder;
         WebDavUserBox.Text = s.WebDavUsername ?? string.Empty;
         WebDavPassBox.Password = s.WebDavPassword ?? string.Empty;
+        WebDavRealtimeSyncCheckBox.IsChecked = s.WebDavRealtimeSyncEnabled;
         WebDavAutoSyncCheckBox.IsChecked = s.WebDavAutoSyncOnStartup;
 
         // Restore preferred tab
@@ -207,6 +208,13 @@ public partial class MobileSyncWindow : Window
         WebDavQrImage.Source = RenderQrBitmap(payload);
         WebDavQrCard.Visibility = Visibility.Visible;
         SetWebDavStatus("已生成 WebDAV 配对二维码：打开安卓端「电脑同步 → 扫码」即可一键导入配置并同步", isError: false);
+    }
+
+    private void OnWebDavRealtimeSyncChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _settingsService.Current.WebDavRealtimeSyncEnabled = WebDavRealtimeSyncCheckBox.IsChecked == true;
+        _settingsService.Save();
     }
 
     private void OnWebDavAutoSyncChanged(object sender, RoutedEventArgs e)

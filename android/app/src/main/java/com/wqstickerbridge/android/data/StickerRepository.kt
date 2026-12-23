@@ -42,6 +42,9 @@ class StickerRepository(private val context: Context) {
     private val _preferredSyncMode = MutableStateFlow(prefs.getString("sync_mode", "webdav") ?: "webdav")
     val preferredSyncMode: StateFlow<String> = _preferredSyncMode.asStateFlow()
 
+    private val _autoRealtimeSync = MutableStateFlow(prefs.getBoolean("auto_realtime_sync", true))
+    val autoRealtimeSync: StateFlow<Boolean> = _autoRealtimeSync.asStateFlow()
+
     init {
         loadAllFromDisk()
         _recentEmojis.value = loadRecentEmojis()
@@ -97,6 +100,17 @@ class StickerRepository(private val context: Context) {
         val clean = if (mode == "lan") "lan" else "webdav"
         prefs.edit().putString("sync_mode", clean).apply()
         _preferredSyncMode.value = clean
+    }
+
+    fun setAutoRealtimeSync(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_realtime_sync", enabled).apply()
+        _autoRealtimeSync.value = enabled
+    }
+
+    fun getLastCloudTag(): String? = prefs.getString("last_cloud_tag", null)
+
+    fun saveLastCloudTag(tag: String) {
+        prefs.edit().putString("last_cloud_tag", tag).apply()
     }
 
     fun recordRecentEmoji(glyph: String) {
