@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,6 +86,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,11 +115,15 @@ fun MainScreen(
     val stickers by viewModel.stickers.collectAsState()
     val recentEmojis by viewModel.recentEmojis.collectAsState()
     val pairing by viewModel.pairingConfig.collectAsState()
+    val webDav by viewModel.webDavConfig.collectAsState()
+    val syncMode by viewModel.preferredSyncMode.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncProgress by viewModel.syncProgress.collectAsState()
     val lastSummary by viewModel.lastSyncSummary.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val overlayRunning by FloatingStickerService.isRunning.collectAsState()
+
+    val anySyncConfigured = webDav.isConfigured || pairing.isConfigured
 
     var currentTab by remember { mutableIntStateOf(0) }
     var previewSticker by remember { mutableStateOf<StickerItem?>(null) }
@@ -203,14 +212,15 @@ fun MainScreen(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(if (pairing.isConfigured) WQColors.AccentEmerald else WQColors.TextMuted)
+                                    .background(if (anySyncConfigured) WQColors.AccentEmerald else WQColors.TextMuted)
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                text = if (pairing.isConfigured) {
-                                    "${pairing.pcName.ifBlank { pairing.host }} · ${stickers.size} 个表情"
-                                } else {
-                                    "共 ${stickers.size} 个本地表情"
+                                text = when {
+                                    syncMode == "webdav" && webDav.isConfigured -> "WebDAV 云同步 · ${stickers.size} 个表情"
+                                    pairing.isConfigured -> "${pairing.pcName.ifBlank { pairing.host }} · ${stickers.size} 个表情"
+                                    webDav.isConfigured -> "WebDAV 云同步 · ${stickers.size} 个表情"
+                                    else -> "共 ${stickers.size} 个本地表情"
                                 },
                                 color = WQColors.TextSecondary,
                                 fontSize = 11.5.sp,
@@ -324,12 +334,11 @@ fun MainScreen(
                 0 -> StickersTab(
                     viewModel = viewModel,
                     stickers = stickers,
-                    isPaired = pairing.isConfigured,
+                    isPaired = anySyncConfigured,
                     isSyncing = isSyncing,
                     onStickerClick = { previewSticker = it },
                     onQuickSync = {
-                        if (pairing.isConfigured) viewModel.startBidirectionalSync()
-                        else currentTab = 2
+                        if (!viewModel.startPreferredSync()) currentTab = 2
                     },
                     onScanQr = onScanQr,
                     onPickImages = onPickImages
@@ -1011,6 +1020,15 @@ private fun SyncTab(
     onToggleOverlay: (Boolean) -> Unit
 ) {
     val pairing by viewModel.pairingConfig.collectAsState()
+    val webDav by viewModel.webDavConfig.collectAsState()
+    val syncMode by viewModel.preferredSyncMode.collectAsState()
+
+    var davUrlInput by remember(webDav.baseUrl) { mutableStateOf(webDav.baseUrl) }
+    var davFolderInput by remember(webDav.remoteFolder) { mutableStateOf(webDav.remoteFolder) }
+    var davUserInput by remember(webDav.username) { mutableStateOf(webDav.username) }
+    var davPassInput by remember(webDav.password) { mutableStateOf(webDav.password) }
+    var showDavPass by remember { mutableStateOf(false) }
+
     var hostInput by remember(pairing.host) { mutableStateOf(pairing.host) }
     var portInput by remember(pairing.port) { mutableStateOf(pairing.port.toString()) }
     var tokenInput by remember(pairing.token) { mutableStateOf(pairing.token) }
@@ -1022,7 +1040,7 @@ private fun SyncTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Aurora Glass QR Scan Hero Card
+        // 1. Universal Aurora QR Scan Hero Card (supports BOTH WebDAV QR and LAN QR!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1051,10 +1069,10 @@ private fun SyncTab(
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("扫码连接电脑同步", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text("扫码一键配置并同步", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "局域网 Wi-Fi 直连 · 零服务器 · 秒传动图与 Emoji",
+                            "自动识别 WebDAV 云配置码（5G通用）或局域网配对码",
                             color = Color(0xFFA7F3D0),
                             fontSize = 12.sp
                         )
@@ -1071,7 +1089,7 @@ private fun SyncTab(
                 ) {
                     Text("① 电脑点 📱", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
                     Text("→", color = Color(0xFF6EE7B7), fontSize = 11.5.sp)
-                    Text("② 手机扫码", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
+                    Text("② 扫二维码", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
                     Text("→", color = Color(0xFF6EE7B7), fontSize = 11.5.sp)
                     Text("③ 自动双向同步", color = Color(0xFFE2F8F0), fontSize = 11.5.sp)
                 }
@@ -1131,7 +1149,7 @@ private fun SyncTab(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = if (sum.success) {
-                            "电脑 → 手机下载 ${sum.downloadedCount} 个 · 手机 → 电脑回传 ${sum.uploadedCount} 个 · 已有 ${sum.skippedCount} 个"
+                            "下载 ${sum.downloadedCount} 个 · 上传 ${sum.uploadedCount} 个 · 已有 ${sum.skippedCount} 个"
                         } else {
                             sum.errorMessage ?: "请检查网络"
                         },
@@ -1142,84 +1160,250 @@ private fun SyncTab(
             }
         }
 
-        // 2. Manual Pairing & One-Tap Sync Card
-        Column(
+        // 2. Mode Segmented Toggle (WebDAV Cloud vs LAN Wi-Fi)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(WQColors.BgCard)
-                .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(WQColors.BgRecessed)
+                .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(13.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("局域网配对信息", color = WQColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (pairing.lastSyncEpochMs > 0L) {
-                    val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(pairing.lastSyncEpochMs))
-                    MetaBadgePill("上次 $timeStr", WQColors.AccentSky)
-                }
-            }
-
-            OutlinedTextField(
-                value = hostInput,
-                onValueChange = { hostInput = it },
-                label = { Text("电脑局域网 IP（如 192.168.1.5）") },
-                singleLine = true,
-                shape = RoundedCornerShape(11.dp),
-                colors = darkFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = portInput,
-                    onValueChange = { portInput = it.filter(Char::isDigit).take(5) },
-                    label = { Text("端口") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(11.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = darkFieldColors(),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it.filter(Char::isDigit).take(6) },
-                    label = { Text("6 位同步码") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(11.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = darkFieldColors(),
-                    modifier = Modifier.weight(1.2f)
+            val isWebDav = syncMode != "lan"
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isWebDav) Color(0xFF13392E) else Color.Transparent)
+                    .border(1.dp, if (isWebDav) WQColors.AccentEmerald else Color.Transparent, RoundedCornerShape(10.dp))
+                    .clickable { viewModel.setPreferredSyncMode("webdav") }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "☁️ WebDAV 云同步",
+                    color = if (isWebDav) Color(0xFF6EE7B7) else WQColors.TextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = if (isWebDav) FontWeight.Bold else FontWeight.Normal
                 )
             }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (!isWebDav) Color(0xFF16324A) else Color.Transparent)
+                    .border(1.dp, if (!isWebDav) WQColors.AccentSky else Color.Transparent, RoundedCornerShape(10.dp))
+                    .clickable { viewModel.setPreferredSyncMode("lan") }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "📶 局域网 Wi-Fi 直连",
+                    color = if (!isWebDav) Color(0xFF7DD3FC) else WQColors.TextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = if (!isWebDav) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = { viewModel.testConnection(hostInput, portInput, tokenInput) },
-                    enabled = !isSyncing,
-                    modifier = Modifier.weight(1f).height(45.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("测试连接", color = WQColors.TextPrimary)
+        if (syncMode != "lan") {
+            // 3A. WebDAV Cloud Sync Card (5G / Any Network)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(WQColors.BgCard)
+                    .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("WebDAV 云盘设置（5G 可用）", color = WQColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF14352B))
+                            .border(1.dp, Color(0xFF245B4B), RoundedCornerShape(7.dp))
+                            .clickable {
+                                davUrlInput = "https://dav.jianguoyun.com/dav/"
+                                if (davFolderInput.isBlank()) davFolderInput = "WQStickerBridge"
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("坚果云预设", color = Color(0xFF6EE7B7), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
-                Button(
-                    onClick = {
-                        viewModel.updateManualPairing(hostInput, portInput, tokenInput)
-                        viewModel.startBidirectionalSync()
+
+                if (webDav.lastSyncEpochMs > 0L) {
+                    val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(webDav.lastSyncEpochMs))
+                    Text("上次云同步：$timeStr", color = WQColors.AccentSky, fontSize = 11.5.sp)
+                }
+
+                OutlinedTextField(
+                    value = davUrlInput,
+                    onValueChange = { davUrlInput = it },
+                    label = { Text("WebDAV 地址（如 https://dav.jianguoyun.com/dav/）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
+                    colors = darkFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = davUserInput,
+                        onValueChange = { davUserInput = it },
+                        label = { Text("账号 / 邮箱") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1.3f)
+                    )
+                    OutlinedTextField(
+                        value = davFolderInput,
+                        onValueChange = { davFolderInput = it },
+                        label = { Text("云端目录") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = davPassInput,
+                    onValueChange = { davPassInput = it },
+                    label = { Text("第三方应用密码（坚果云非登录密码）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
+                    visualTransformation = if (showDavPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showDavPass = !showDavPass }) {
+                            Icon(
+                                if (showDavPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "显示密码",
+                                tint = WQColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     },
-                    enabled = !isSyncing,
-                    modifier = Modifier.weight(1.4f).height(45.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentEmerald)
-                ) {
-                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("立即双向同步", fontWeight = FontWeight.Bold)
+                    colors = darkFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.testWebDavConnection(davUrlInput, davFolderInput, davUserInput, davPassInput) },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1f).height(45.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("测试连接", color = WQColors.TextPrimary)
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.updateWebDavConfig(davUrlInput, davFolderInput, davUserInput, davPassInput)
+                            viewModel.startWebDavSync()
+                        },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1.4f).height(45.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentEmerald)
+                    ) {
+                        Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即云同步", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Text(
+                    text = "💡 提示：在电脑端填好坚果云或 Alist 后，点「📱 手机扫码」生成的二维码，手机扫一下就会自动填完上面全部配置并立刻同步！",
+                    color = WQColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.5.sp
+                )
+            }
+        } else {
+            // 3B. LAN Manual Pairing & One-Tap Sync Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(WQColors.BgCard)
+                    .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("局域网配对信息（需同 Wi-Fi）", color = WQColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (pairing.lastSyncEpochMs > 0L) {
+                        val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(pairing.lastSyncEpochMs))
+                        MetaBadgePill("上次 $timeStr", WQColors.AccentSky)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = hostInput,
+                    onValueChange = { hostInput = it },
+                    label = { Text("电脑局域网 IP（如 192.168.1.5）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
+                    colors = darkFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = portInput,
+                        onValueChange = { portInput = it.filter(Char::isDigit).take(5) },
+                        label = { Text("端口") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it.filter(Char::isDigit).take(6) },
+                        label = { Text("6 位同步码") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1.2f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.testConnection(hostInput, portInput, tokenInput) },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1f).height(45.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("测试连接", color = WQColors.TextPrimary)
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.updateManualPairing(hostInput, portInput, tokenInput)
+                            viewModel.startLanSync()
+                        },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1.4f).height(45.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentSky)
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即局域网同步", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
-        // 3. Floating Bubble Overlay Card
+        // 4. Floating Bubble Overlay Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()

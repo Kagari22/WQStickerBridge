@@ -1,0 +1,447 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using WQStickerBridge.Models;
+
+namespace WQStickerBridge.Services;
+
+public sealed record WebDavConfig(
+    string BaseUrl,
+    string RemoteFolder,
+    string Username,
+    string Password)
+{
+    public bool IsConfigured =>
+        !string.IsNullOrWhiteSpace(BaseUrl) &&
+        !string.IsNullOrWhiteSpace(Username) &&
+        !string.IsNullOrWhiteSpace(Password);
+
+    public string BuildRootUrl()
+    {
+        string cleanBase = BaseUrl.Trim().TrimEnd('/');
+        string cleanFolder = RemoteFolder.Trim().Trim('/');
+        if (string.IsNullOrEmpty(cleanFolder))
+            return cleanBase;
+        if (cleanBase.EndsWith("/" + cleanFolder, StringComparison.OrdinalIgnoreCase))
+            return cleanBase;
+        return $"{cleanBase}/{Uri.EscapeDataString(cleanFolder)}";
+    }
+}
+
+public sealed record WebDavTestResult(bool Success, string Message);
+
+public sealed record WebDavSyncResult(
+    bool Success,
+    int Downloaded,
+    int Uploaded,
+    int Skipped,
+    string Message);
+
+/// <summary>
+/// Cross-network bidirectional WebDAV cloud sync engine (compatible with Jianguoyun, Alist, Nextcloud, NAS).
+/// Uses a clean manifest.json + incremental GET/PUT layout under {WebDavUrl}/{RemoteFolder}/stickers/
+/// so Desktop (Windows) and Android (5G/Wi-Fi) stay seamlessly synchronized without any LAN requirement.
+/// </summary>
+public sealed class WebDavSyncService
+{
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true
+    };
+
+    private static readonly HttpMethod MkColMethod = new("MKCOL");
+    private static readonly HttpMethod PropFindMethod = new("PROPFIND");
+
+    private readonly StickerLibraryService _libraryService;
+    private readonly SettingsService _settingsService;
+
+    public event Action? LibraryUpdated;
+
+    public WebDavSyncService(StickerLibraryService libraryService, SettingsService settingsService)
+    {
+        _libraryService = libraryService;
+        _settingsService = settingsService;
+    }
+
+    public static string BuildConfigQrPayload(WebDavConfig cfg)
+    {
+        var payload = new
+        {
+            v = 1,
+            type = "webdav",
+            url = cfg.BaseUrl.Trim(),
+            folder = cfg.RemoteFolder.Trim().Trim('/'),
+            user = cfg.Username.Trim(),
+            pass = cfg.Password
+        };
+        return JsonSerializer.Serialize(payload, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+    }
+
+    public async Task<WebDavTestResult> TestConnectionAsync(WebDavConfig config, CancellationToken ct = default)
+    {
+        if (!config.IsConfigured)
+            return new WebDavTestResult(false, "请填写完整的 WebDAV 地址、账号和应用密码");
+
+        if (!Uri.TryCreate(config.BaseUrl.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return new WebDavTestResult(false, "WebDAV 地址格式无效，需以 https:// 或 http:// 开头");
+        }
+
+        using var client = CreateClient(config);
+        try
+        {
+            // Verify auth & connectivity using PROPFIND Depth:0 on base URL (standard WebDAV, Jianguoyun-safe)
+            using var req = new HttpRequestMessage(PropFindMethod, config.BaseUrl.Trim().TrimEnd('/') + "/");
+            req.Headers.Add("Depth", "0");
+            using var resp = await client.SendAsync(req, ct);
+
+            if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+                return new WebDavTestResult(false, "认证失败（401/403）：请检查账号与应用密码（坚果云需使用「应用密码」，不能用登录密码）");
+
+            if ((int)resp.StatusCode is >= 200 and < 300 || resp.StatusCode == HttpStatusCode.MultiStatus)
+            {
+                // Ensure target folder can be created/accessed
+                string root = config.BuildRootUrl();
+                var mk = await EnsureDirectoryAsync(client, root, ct);
+                if (!mk.Ok)
+                    return new WebDavTestResult(false, $"连接成功但创建目录失败：{mk.Error}");
+
+                return new WebDavTestResult(true, $"连接成功！云端目录已就绪：{root}");
+            }
+
+            return new WebDavTestResult(false, $"服务器返回 HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase})");
+        }
+        catch (Exception ex)
+        {
+            return new WebDavTestResult(false, $"连接失败：{ex.Message}");
+        }
+    }
+
+    public async Task<WebDavSyncResult> SyncBidirectionalAsync(
+        WebDavConfig config,
+        Action<string, int, int>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        if (!config.IsConfigured)
+            return new WebDavSyncResult(false, 0, 0, 0, "请先填写 WebDAV 配置");
+
+        using var client = CreateClient(config);
+        try
+        {
+            string root = config.BuildRootUrl();
+            string stickersUrl = $"{root}/stickers";
+            string manifestUrl = $"{root}/manifest.json";
+
+            onProgress?.Invoke("正在检查云端同步目录...", 0, 0);
+            var mkRoot = await EnsureDirectoryAsync(client, root, ct);
+            if (!mkRoot.Ok)
+                return new WebDavSyncResult(false, 0, 0, 0, mkRoot.Error ?? "无法创建云端目录");
+
+            var mkStickers = await EnsureDirectoryAsync(client, stickersUrl, ct);
+            if (!mkStickers.Ok)
+                return new WebDavSyncResult(false, 0, 0, 0, mkStickers.Error ?? "无法创建云端 stickers 目录");
+
+            // 1. Download remote manifest.json
+            onProgress?.Invoke("正在读取云端表情清单...", 0, 0);
+            var remoteManifest = await DownloadManifestAsync(client, manifestUrl, ct);
+
+            var remoteById = new Dictionary<string, CloudStickerEntry>(StringComparer.OrdinalIgnoreCase);
+            if (remoteManifest?.Stickers != null)
+            {
+                foreach (var s in remoteManifest.Stickers)
+                {
+                    if (!string.IsNullOrWhiteSpace(s.Id))
+                        remoteById[s.Id] = s;
+                }
+            }
+
+            var localList = _libraryService.GetSnapshotOrdered();
+            var localById = localList.ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
+
+            var toDownload = remoteById.Values.Where(r => !localById.ContainsKey(r.Id)).ToList();
+            var toUpload = localList.Where(l => !remoteById.ContainsKey(l.Id) && File.Exists(l.FilePath)).ToList();
+
+            int totalOps = toDownload.Count + toUpload.Count;
+            int doneOps = 0;
+            int downloaded = 0;
+            int uploaded = 0;
+            int skipped = 0;
+
+            // 2. Cloud -> Desktop (download missing stickers)
+            foreach (var r in toDownload)
+            {
+                ct.ThrowIfCancellationRequested();
+                doneOps++;
+                onProgress?.Invoke($"正在从云端下载「{r.DisplayName}」({doneOps}/{totalOps})", doneOps, totalOps);
+
+                string fileName = !string.IsNullOrWhiteSpace(r.FileName) ? r.FileName : $"{r.Id}{FormatToExt(r.Format)}";
+                byte[]? bytes = await DownloadBytesAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", ct);
+                if (bytes == null || bytes.Length < 64)
+                    continue;
+
+                var importRes = await _libraryService.ImportBytesAsync(
+                    bytes,
+                    StickerSource.CloudSync,
+                    displayName: r.DisplayName,
+                    originalPath: "webdav_sync");
+
+                if (importRes.Success && importRes.Item != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(r.Tags) || !string.IsNullOrWhiteSpace(r.DisplayName))
+                        _libraryService.UpdateMetadata(importRes.Item, r.DisplayName, r.Tags);
+                    if (r.IsFavorite)
+                        _libraryService.SetFavorite(importRes.Item, true);
+
+                    localById[importRes.Item.Id] = importRes.Item;
+                    downloaded++;
+                }
+            }
+
+            // 3. Merge metadata for shared items
+            foreach (var (id, r) in remoteById)
+            {
+                if (localById.TryGetValue(id, out var localItem))
+                {
+                    skipped++;
+                    if (r.IsFavorite && !localItem.IsFavorite)
+                        _libraryService.SetFavorite(localItem, true);
+                    if (string.IsNullOrWhiteSpace(localItem.Tags) && !string.IsNullOrWhiteSpace(r.Tags))
+                        _libraryService.UpdateMetadata(localItem, localItem.DisplayName, r.Tags);
+                }
+            }
+
+            // 4. Desktop -> Cloud (upload local stickers missing in cloud)
+            foreach (var l in toUpload)
+            {
+                ct.ThrowIfCancellationRequested();
+                doneOps++;
+                onProgress?.Invoke($"正在上传到云端「{l.DisplayName}」({doneOps}/{totalOps})", doneOps, totalOps);
+
+                byte[] bytes = await File.ReadAllBytesAsync(l.FilePath, ct);
+                string ext = FormatToExt(l.Format);
+                string fileName = $"{l.Id}{ext}";
+                string mime = FormatToMime(l.Format);
+
+                bool putOk = await PutBytesAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", bytes, mime, ct);
+                if (putOk)
+                {
+                    uploaded++;
+                }
+            }
+
+            // 5. Merge Recent Emojis
+            var mergedEmojis = new List<string>();
+            if (_settingsService.Current.RecentEmojis != null)
+            {
+                foreach (var e in _settingsService.Current.RecentEmojis)
+                    if (!string.IsNullOrWhiteSpace(e) && !mergedEmojis.Contains(e, StringComparer.Ordinal))
+                        mergedEmojis.Add(e);
+            }
+            if (remoteManifest?.RecentEmojis != null)
+            {
+                foreach (var e in remoteManifest.RecentEmojis)
+                    if (!string.IsNullOrWhiteSpace(e) && !mergedEmojis.Contains(e, StringComparer.Ordinal))
+                        mergedEmojis.Add(e);
+            }
+            if (mergedEmojis.Count > 24)
+                mergedEmojis = mergedEmojis.Take(24).ToList();
+
+            _settingsService.Current.RecentEmojis = mergedEmojis;
+            _settingsService.Save();
+
+            // 6. Write merged manifest.json back to cloud
+            onProgress?.Invoke("正在更新云端表情清单...", totalOps, totalOps);
+            var finalLocal = _libraryService.GetSnapshotOrdered();
+            var mergedEntries = new Dictionary<string, CloudStickerEntry>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var r in remoteById.Values)
+                mergedEntries[r.Id] = r;
+
+            foreach (var l in finalLocal)
+            {
+                string ext = FormatToExt(l.Format);
+                mergedEntries[l.Id] = new CloudStickerEntry
+                {
+                    Id = l.Id,
+                    FileName = $"{l.Id}{ext}",
+                    DisplayName = l.DisplayName,
+                    Format = l.Format,
+                    IsAnimated = l.IsAnimated,
+                    Width = l.Width,
+                    Height = l.Height,
+                    FileSize = l.FileSize,
+                    IsFavorite = l.IsFavorite,
+                    SortOrder = l.SortOrder,
+                    Tags = l.Tags,
+                    UseCount = l.UseCount,
+                    AddedAtUtc = l.AddedAt.ToUniversalTime()
+                };
+            }
+
+            var outManifest = new CloudManifest
+            {
+                Version = 1,
+                UpdatedBy = Environment.MachineName,
+                UpdatedAtUtc = DateTime.UtcNow,
+                RecentEmojis = mergedEmojis,
+                Stickers = mergedEntries.Values.OrderBy(x => x.SortOrder).ThenByDescending(x => x.AddedAtUtc).ToList()
+            };
+
+            byte[] manifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outManifest, JsonOpts));
+            bool manifestSaved = await PutBytesAsync(client, manifestUrl, manifestBytes, "application/json; charset=utf-8", ct);
+            if (!manifestSaved)
+                return new WebDavSyncResult(false, downloaded, uploaded, skipped, "表情已传输，但写入云端 manifest.json 失败");
+
+            if (downloaded > 0 || mergedEmojis.Count > 0)
+                LibraryUpdated?.Invoke();
+
+            return new WebDavSyncResult(
+                true,
+                downloaded,
+                uploaded,
+                skipped,
+                $"云同步完成：下载 {downloaded} 个 · 上传 {uploaded} 个 · 云端共 {outManifest.Stickers.Count} 个表情");
+        }
+        catch (OperationCanceledException)
+        {
+            return new WebDavSyncResult(false, 0, 0, 0, "已取消云同步");
+        }
+        catch (Exception ex)
+        {
+            return new WebDavSyncResult(false, 0, 0, 0, $"云同步失败：{ex.Message}");
+        }
+    }
+
+    private static HttpClient CreateClient(WebDavConfig config)
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        string raw = $"{config.Username.Trim()}:{config.Password}";
+        string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(raw));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", b64);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("WQStickerBridge/1.6");
+        return client;
+    }
+
+    private static async Task<(bool Ok, string? Error)> EnsureDirectoryAsync(HttpClient client, string dirUrl, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(MkColMethod, dirUrl.TrimEnd('/') + "/");
+            using var resp = await client.SendAsync(req, ct);
+
+            // 201 Created, 405 Method Not Allowed (already exists on standard WebDAV/Jianguoyun), 301/200/204 = OK
+            if (resp.IsSuccessStatusCode ||
+                resp.StatusCode == HttpStatusCode.MethodNotAllowed ||
+                resp.StatusCode == HttpStatusCode.MovedPermanently ||
+                resp.StatusCode == HttpStatusCode.Conflict)
+            {
+                return (true, null);
+            }
+
+            if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+                return (false, "认证失败（401/403），请核对 WebDAV 账号与应用密码");
+
+            return (false, $"MKCOL 返回 HTTP {(int)resp.StatusCode}");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    private static async Task<CloudManifest?> DownloadManifestAsync(HttpClient client, string url, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await client.GetAsync(url, ct);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+                return null;
+            if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+                throw new InvalidOperationException("WebDAV 认证失败（401/403），请核对账号和应用密码");
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            string json = await resp.Content.ReadAsStringAsync(ct);
+            return JsonSerializer.Deserialize<CloudManifest>(json, JsonOpts);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<byte[]?> DownloadBytesAsync(HttpClient client, string url, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await client.GetAsync(url, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadAsByteArrayAsync(ct);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<bool> PutBytesAsync(HttpClient client, string url, byte[] bytes, string contentType, CancellationToken ct)
+    {
+        using var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+        using var resp = await client.PutAsync(url, content, ct);
+        return resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Created || resp.StatusCode == HttpStatusCode.NoContent;
+    }
+
+    private static string FormatToExt(string format) => format.ToUpperInvariant() switch
+    {
+        "GIF" => ".gif",
+        "JPG" or "JPEG" => ".jpg",
+        "WEBP" => ".webp",
+        _ => ".png"
+    };
+
+    private static string FormatToMime(string format) => format.ToUpperInvariant() switch
+    {
+        "GIF" => "image/gif",
+        "JPG" or "JPEG" => "image/jpeg",
+        "WEBP" => "image/webp",
+        _ => "image/png"
+    };
+
+    private sealed class CloudManifest
+    {
+        public int Version { get; set; } = 1;
+        public string UpdatedBy { get; set; } = string.Empty;
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+        public List<string> RecentEmojis { get; set; } = new();
+        public List<CloudStickerEntry> Stickers { get; set; } = new();
+    }
+
+    private sealed class CloudStickerEntry
+    {
+        public string Id { get; set; } = string.Empty;
+        public string FileName { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string Format { get; set; } = "PNG";
+        public bool IsAnimated { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public long FileSize { get; set; }
+        public bool IsFavorite { get; set; }
+        public int SortOrder { get; set; }
+        public string Tags { get; set; } = string.Empty;
+        public int UseCount { get; set; }
+        public DateTime AddedAtUtc { get; set; }
+    }
+}

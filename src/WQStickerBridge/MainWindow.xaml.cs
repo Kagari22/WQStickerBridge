@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private readonly ClipboardCaptureService _clipboardService;
     private readonly QQWindowTrackerService _qqTracker;
     private readonly LanSyncServerService _lanSyncServer;
+    private readonly WebDavSyncService _webDavSyncService;
     private readonly TrayIconService _trayService;
     private readonly WeChatEnvironmentInfo _weChatEnv;
     private bool _isCapturingOverlay;
@@ -54,6 +55,7 @@ public partial class MainWindow : Window
         _clipboardService = new ClipboardCaptureService(_libraryService, _settingsService);
         _qqTracker = new QQWindowTrackerService(Dispatcher);
         _lanSyncServer = new LanSyncServerService(_libraryService, _settingsService);
+        _webDavSyncService = new WebDavSyncService(_libraryService, _settingsService);
         _weChatEnv = WeChatPathDetector.Detect();
         _trayService = new TrayIconService(
             _settingsService.Current.AutoCaptureClipboard,
@@ -126,6 +128,15 @@ public partial class MainWindow : Window
         _lanSyncServer.RunningStateChanged += _ =>
         {
             Dispatcher.BeginInvoke(UpdateMobileSyncVisual);
+        };
+
+        _webDavSyncService.LibraryUpdated += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                LoadInitialStickers();
+                SetStatus("WebDAV 云同步已完成，表情库已自动刷新");
+            });
         };
 
         _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);
@@ -226,6 +237,21 @@ public partial class MainWindow : Window
         {
             _lanSyncServer.Start(out _);
             UpdateMobileSyncVisual();
+        }
+
+        if (_settingsService.Current.WebDavAutoSyncOnStartup)
+        {
+            var s = _settingsService.Current;
+            var cfg = new WebDavConfig(s.WebDavUrl, s.WebDavFolder, s.WebDavUsername, s.WebDavPassword);
+            if (cfg.IsConfigured)
+            {
+                _ = Task.Run(async () =>
+                {
+                    var res = await _webDavSyncService.SyncBidirectionalAsync(cfg);
+                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0))
+                        _ = Dispatcher.BeginInvoke(() => SetStatus(res.Message));
+                });
+            }
         }
 
         // Lazily backfill perceptual visual fingerprints for existing stickers in background
@@ -1572,7 +1598,7 @@ public partial class MainWindow : Window
 
     private void OnOpenMobileSyncClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new MobileSyncWindow(_lanSyncServer, _settingsService) { Owner = this };
+        var dlg = new MobileSyncWindow(_lanSyncServer, _webDavSyncService, _settingsService) { Owner = this };
         dlg.ShowDialog();
         UpdateMobileSyncVisual();
     }

@@ -45,6 +45,14 @@ public class AppSettings
     public int LanSyncPort { get; set; } = 19527;
     public string LanSyncToken { get; set; } = string.Empty;
 
+    // WebDAV Cloud Sync (Jianguoyun / Alist / NAS — works across 5G/Wi-Fi anywhere)
+    public string WebDavUrl { get; set; } = "https://dav.jianguoyun.com/dav/";
+    public string WebDavFolder { get; set; } = "WQStickerBridge";
+    public string WebDavUsername { get; set; } = string.Empty;
+    public string WebDavPassword { get; set; } = string.Empty;
+    public bool WebDavAutoSyncOnStartup { get; set; } = false;
+    public string PreferredSyncMode { get; set; } = "webdav";
+
     public double WindowLeft { get; set; } = double.NaN;
     public double WindowTop { get; set; } = double.NaN;
     public double WindowWidth { get; set; } = 390;

@@ -36,6 +36,12 @@ class StickerRepository(private val context: Context) {
     private val _pairingConfig = MutableStateFlow(loadPairingConfig())
     val pairingConfig: StateFlow<PairingConfig> = _pairingConfig.asStateFlow()
 
+    private val _webDavConfig = MutableStateFlow(loadWebDavConfig())
+    val webDavConfig: StateFlow<WebDavConfig> = _webDavConfig.asStateFlow()
+
+    private val _preferredSyncMode = MutableStateFlow(prefs.getString("sync_mode", "webdav") ?: "webdav")
+    val preferredSyncMode: StateFlow<String> = _preferredSyncMode.asStateFlow()
+
     init {
         loadAllFromDisk()
         _recentEmojis.value = loadRecentEmojis()
@@ -67,6 +73,31 @@ class StickerRepository(private val context: Context) {
         pcName = prefs.getString("pcName", "") ?: "",
         lastSyncEpochMs = prefs.getLong("lastSync", 0L)
     )
+
+    fun saveWebDavConfig(config: WebDavConfig) {
+        prefs.edit()
+            .putString("webdav_url", config.baseUrl.trim())
+            .putString("webdav_folder", config.remoteFolder.trim().ifBlank { "WQStickerBridge" })
+            .putString("webdav_user", config.username.trim())
+            .putString("webdav_pass", config.password)
+            .putLong("webdav_lastSync", config.lastSyncEpochMs)
+            .apply()
+        _webDavConfig.value = config
+    }
+
+    private fun loadWebDavConfig(): WebDavConfig = WebDavConfig(
+        baseUrl = prefs.getString("webdav_url", "https://dav.jianguoyun.com/dav/") ?: "https://dav.jianguoyun.com/dav/",
+        remoteFolder = prefs.getString("webdav_folder", "WQStickerBridge") ?: "WQStickerBridge",
+        username = prefs.getString("webdav_user", "") ?: "",
+        password = prefs.getString("webdav_pass", "") ?: "",
+        lastSyncEpochMs = prefs.getLong("webdav_lastSync", 0L)
+    )
+
+    fun setPreferredSyncMode(mode: String) {
+        val clean = if (mode == "lan") "lan" else "webdav"
+        prefs.edit().putString("sync_mode", clean).apply()
+        _preferredSyncMode.value = clean
+    }
 
     fun recordRecentEmoji(glyph: String) {
         if (glyph.isBlank()) return

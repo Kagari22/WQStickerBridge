@@ -12,7 +12,8 @@ public enum StickerSource
     ClipboardCapture,
     DragDropImport,
     FolderImport,
-    MobileSync
+    MobileSync,
+    CloudSync
 }
 
 public class StickerItem : INotifyPropertyChanged
@@ -84,6 +85,7 @@ public class StickerItem : INotifyPropertyChanged
         StickerSource.DragDropImport => "拖入",
         StickerSource.FolderImport => "文件夹导入",
         StickerSource.MobileSync => "手机同步",
+        StickerSource.CloudSync => "WebDAV云同步",
         _ => "本地"
     };
 

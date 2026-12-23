@@ -1,6 +1,7 @@
 package com.wqstickerbridge.android.data
 
 import org.json.JSONObject
+import java.net.URLEncoder
 
 data class StickerItem(
     val id: String,
@@ -18,7 +19,7 @@ data class StickerItem(
     val useCount: Int = 0,
     val addedAtEpochMs: Long = System.currentTimeMillis(),
     val lastUsedAtEpochMs: Long = 0L,
-    val source: String = "local" // "pc_sync" | "local"
+    val source: String = "local" // "pc_sync" | "cloud_sync" | "local"
 ) {
     val mimeType: String
         get() = when (format.uppercase()) {
@@ -58,6 +59,31 @@ data class PairingConfig(
         get() = "http://${host.trim()}:$port"
 }
 
+data class WebDavConfig(
+    val baseUrl: String = "https://dav.jianguoyun.com/dav/",
+    val remoteFolder: String = "WQStickerBridge",
+    val username: String = "",
+    val password: String = "",
+    val lastSyncEpochMs: Long = 0L
+) {
+    val isConfigured: Boolean
+        get() = baseUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+
+    fun buildRootUrl(): String {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanFolder = remoteFolder.trim().trim('/')
+        if (cleanFolder.isEmpty()) return cleanBase
+        if (cleanBase.endsWith("/$cleanFolder", ignoreCase = true)) return cleanBase
+        val encoded = URLEncoder.encode(cleanFolder, "UTF-8").replace("+", "%20")
+        return "$cleanBase/$encoded"
+    }
+}
+
+sealed class QrParseResult {
+    data class Lan(val config: PairingConfig) : QrParseResult()
+    data class WebDav(val config: WebDavConfig) : QrParseResult()
+}
+
 data class PingResult(
     val reachable: Boolean,
     val tokenValid: Boolean = false,
@@ -84,25 +110,37 @@ data class SyncSummary(
 
 object PairingQrParser {
     /**
-     * Parses QR JSON payload emitted by Desktop LanSyncServerService:
-     * {"v":1,"host":"192.168.1.5","port":19527,"token":"123456","name":"MyPC"}
+     * Parses BOTH Desktop QR formats:
+     * 1) WebDAV QR: {"v":1,"type":"webdav","url":"https://dav.jianguoyun.com/dav/","folder":"WQStickerBridge","user":"...","pass":"..."}
+     * 2) LAN QR:    {"v":1,"host":"192.168.1.5","port":19527,"token":"123456","name":"MyPC"}
      */
-    fun parse(raw: String): PairingConfig? {
+    fun parseAny(raw: String): QrParseResult? {
         val text = raw.trim()
         if (text.isEmpty()) return null
         return try {
             val obj = JSONObject(text)
-            val host = obj.optString("host", "").trim()
-            val port = obj.optInt("port", 19527)
-            val token = obj.optString("token", "").trim()
-            val name = obj.optString("name", "").trim()
-            if (host.isEmpty() || token.isEmpty() || port !in 1..65535) {
-                null
+            val type = obj.optString("type", "").lowercase()
+            if (type == "webdav") {
+                val url = obj.optString("url", "").trim()
+                val folder = obj.optString("folder", "WQStickerBridge").trim().ifBlank { "WQStickerBridge" }
+                val user = obj.optString("user", "").trim()
+                val pass = obj.optString("pass", "")
+                if (url.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
+                    QrParseResult.WebDav(WebDavConfig(url, folder, user, pass))
+                } else null
             } else {
-                PairingConfig(host = host, port = port, token = token, pcName = name)
+                val host = obj.optString("host", "").trim()
+                val port = obj.optInt("port", 19527)
+                val token = obj.optString("token", "").trim()
+                val name = obj.optString("name", "").trim()
+                if (host.isNotEmpty() && token.isNotEmpty() && port in 1..65535) {
+                    QrParseResult.Lan(PairingConfig(host = host, port = port, token = token, pcName = name))
+                } else null
             }
         } catch (_: Exception) {
             null
         }
     }
+
+    fun parse(raw: String): PairingConfig? = (parseAny(raw) as? QrParseResult.Lan)?.config
 }

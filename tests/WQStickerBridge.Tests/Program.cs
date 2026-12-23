@@ -807,5 +807,192 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     }
 }
 
+// 28. WebDavSyncService full bidirectional roundtrip test against a real local mock WebDAV server (Basic Auth + MKCOL/PROPFIND/GET/PUT)
+{
+    string tmpDavA = Path.Combine(Path.GetTempPath(), "WQStickerBridge_DavA_" + Guid.NewGuid().ToString("N")[..8]);
+    string tmpDavB = Path.Combine(Path.GetTempPath(), "WQStickerBridge_DavB_" + Guid.NewGuid().ToString("N")[..8]);
+    var davFiles = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+    var davDirs = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+    string expectedAuth = "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("test@example.com:app-secret-16"));
+
+    var mockListener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    mockListener.Start();
+    int davPort = ((System.Net.IPEndPoint)mockListener.LocalEndpoint).Port;
+    using var davCts = new System.Threading.CancellationTokenSource();
+
+    var mockTask = Task.Run(async () =>
+    {
+        while (!davCts.IsCancellationRequested)
+        {
+            System.Net.Sockets.TcpClient c;
+            try { c = await mockListener.AcceptTcpClientAsync(davCts.Token); }
+            catch { break; }
+
+            _ = Task.Run(async () =>
+            {
+                using (c)
+                {
+                    using var st = c.GetStream();
+                    using var ms = new MemoryStream();
+                    byte[] buf = new byte[4096];
+                    int headerEnd = -1;
+                    byte[] leftover = Array.Empty<byte>();
+                    while (true)
+                    {
+                        int n = await st.ReadAsync(buf);
+                        if (n <= 0) return;
+                        int prev = (int)ms.Length;
+                        ms.Write(buf, 0, n);
+                        var raw = ms.GetBuffer();
+                        int tot = (int)ms.Length;
+                        for (int i = Math.Max(0, prev - 3); i <= tot - 4; i++)
+                        {
+                            if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n')
+                            {
+                                headerEnd = i;
+                                int rem = tot - (i + 4);
+                                leftover = rem > 0 ? raw.AsSpan(i + 4, rem).ToArray() : Array.Empty<byte>();
+                                break;
+                            }
+                        }
+                        if (headerEnd >= 0) break;
+                    }
+
+                    string hText = System.Text.Encoding.ASCII.GetString(ms.GetBuffer(), 0, headerEnd);
+                    var lines = hText.Split("\r\n");
+                    var reqParts = lines[0].Split(' ');
+                    string method = reqParts[0].ToUpperInvariant();
+                    string path = Uri.UnescapeDataString(reqParts[1]).TrimEnd('/');
+                    if (string.IsNullOrEmpty(path)) path = "/";
+
+                    var headers = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        int col = lines[i].IndexOf(':');
+                        if (col > 0) headers[lines[i][..col].Trim()] = lines[i][(col + 1)..].Trim();
+                    }
+
+                    int cl = headers.TryGetValue("content-length", out var cls) && int.TryParse(cls, out var clv) ? clv : 0;
+                    byte[] body = new byte[cl];
+                    if (cl > 0)
+                    {
+                        int copied = Math.Min(leftover.Length, cl);
+                        Buffer.BlockCopy(leftover, 0, body, 0, copied);
+                        while (copied < cl)
+                        {
+                            int n = await st.ReadAsync(body.AsMemory(copied, cl - copied));
+                            if (n <= 0) break;
+                            copied += n;
+                        }
+                    }
+
+                    async Task Send(int code, string reason, byte[]? payload = null)
+                    {
+                        payload ??= Array.Empty<byte>();
+                        var resp = $"HTTP/1.1 {code} {reason}\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+                        await st.WriteAsync(System.Text.Encoding.ASCII.GetBytes(resp));
+                        if (payload.Length > 0) await st.WriteAsync(payload);
+                        await st.FlushAsync();
+                    }
+
+                    if (!headers.TryGetValue("authorization", out var auth) || auth != expectedAuth)
+                    {
+                        await Send(401, "Unauthorized");
+                        return;
+                    }
+
+                    if (method == "PROPFIND")
+                    {
+                        await Send(207, "Multi-Status", System.Text.Encoding.UTF8.GetBytes("<multistatus/>"));
+                    }
+                    else if (method == "MKCOL")
+                    {
+                        bool existed = !davDirs.TryAdd(path, true);
+                        await Send(existed ? 405 : 201, existed ? "Method Not Allowed" : "Created");
+                    }
+                    else if (method == "PUT")
+                    {
+                        davFiles[path] = body;
+                        await Send(201, "Created");
+                    }
+                    else if (method == "GET")
+                    {
+                        if (davFiles.TryGetValue(path, out var data))
+                            await Send(200, "OK", data);
+                        else
+                            await Send(404, "Not Found");
+                    }
+                    else
+                    {
+                        await Send(200, "OK");
+                    }
+                }
+            });
+        }
+    });
+
+    try
+    {
+        byte[] MakeColoredPng(System.Drawing.Color c)
+        {
+            using var b = new System.Drawing.Bitmap(48, 48);
+            using var g = System.Drawing.Graphics.FromImage(b);
+            g.Clear(c);
+            g.FillRectangle(System.Drawing.Brushes.White, 12, 12, 24, 24);
+            return ScreenCaptureHelper.BitmapToPngBytes(b);
+        }
+
+        var libA = new StickerLibraryService(tmpDavA);
+        var setA = new SettingsService(tmpDavA);
+        setA.Current.RecentEmojis = new System.Collections.Generic.List<string> { "😂", "🐔" };
+        libA.ImportBytesAsync(MakeColoredPng(System.Drawing.Color.Coral), StickerSource.DragDropImport, "设备A表情").GetAwaiter().GetResult();
+
+        var libB = new StickerLibraryService(tmpDavB);
+        var setB = new SettingsService(tmpDavB);
+        setB.Current.RecentEmojis = new System.Collections.Generic.List<string> { "🧋" };
+        libB.ImportBytesAsync(MakeColoredPng(System.Drawing.Color.MediumPurple), StickerSource.MobileSync, "设备B表情").GetAwaiter().GetResult();
+
+        var davA = new WebDavSyncService(libA, setA);
+        var davB = new WebDavSyncService(libB, setB);
+
+        var badCfg = new WebDavConfig($"http://127.0.0.1:{davPort}/dav/", "WQStickerBridge", "test@example.com", "wrong-pass");
+        var goodCfg = new WebDavConfig($"http://127.0.0.1:{davPort}/dav/", "WQStickerBridge", "test@example.com", "app-secret-16");
+
+        var badTest = davA.TestConnectionAsync(badCfg).GetAwaiter().GetResult();
+        Assert(!badTest.Success && badTest.Message.Contains("401"), "WebDavSyncService rejects wrong password with 401");
+
+        var goodTest = davA.TestConnectionAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(goodTest.Success, $"WebDavSyncService TestConnection succeeds on valid credentials ({goodTest.Message})");
+
+        // Sync Device A -> uploads 1 sticker to cloud
+        var syncA1 = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncA1.Success && syncA1.Uploaded == 1 && syncA1.Downloaded == 0,
+            $"WebDAV Sync A #1 uploads 1 sticker (up={syncA1.Uploaded}, down={syncA1.Downloaded})");
+
+        // Sync Device B -> downloads A's 1 sticker AND uploads B's 1 sticker + merges Emojis
+        var syncB1 = davB.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncB1.Success && syncB1.Downloaded == 1 && syncB1.Uploaded == 1,
+            $"WebDAV Sync B #1 downloads A and uploads B (down={syncB1.Downloaded}, up={syncB1.Uploaded})");
+        Assert(libB.GetSnapshotOrdered().Count == 2 && setB.Current.RecentEmojis.Contains("🐔") && setB.Current.RecentEmojis.Contains("🧋"),
+            "WebDAV Sync B merges both stickers and recent Emojis");
+
+        // Sync Device A again -> downloads B's sticker -> both have 2 stickers
+        var syncA2 = davA.SyncBidirectionalAsync(goodCfg).GetAwaiter().GetResult();
+        Assert(syncA2.Success && syncA2.Downloaded == 1 && syncA2.Uploaded == 0 && libA.GetSnapshotOrdered().Count == 2,
+            $"WebDAV Sync A #2 pulls B's sticker cleanly (total={libA.GetSnapshotOrdered().Count})");
+
+        string davQr = WebDavSyncService.BuildConfigQrPayload(goodCfg);
+        Assert(davQr.Contains("\"type\":\"webdav\"") && davQr.Contains("app-secret-16"),
+            "WebDavSyncService.BuildConfigQrPayload encodes type=webdav & credentials cleanly");
+    }
+    finally
+    {
+        davCts.Cancel();
+        try { mockListener.Stop(); } catch { }
+        try { Directory.Delete(tmpDavA, recursive: true); } catch { }
+        try { Directory.Delete(tmpDavB, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
