@@ -6,7 +6,17 @@ obj/
 *.suo
 *.cache
 *.log
+dist/*.pdb
+dist/*.lnk
 
-# Keep dist/WQStickerBridge.exe tracked as requested
+# Android Gradle build artifacts
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/.idea/
+
+# Keep release binaries in dist/ tracked
 !dist/
 !dist/WQStickerBridge.exe
+!dist/WQStickerBridge-Android.apk

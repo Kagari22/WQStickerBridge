@@ -45,6 +45,14 @@
 - **双击看原图**：双击面板里的表情可直接调用 Windows 默认图片查看器查看原图 / 动图；右键支持复制到 QQ 剪贴板、收藏、重命名/标签搜索、定位文件与删除。
 - **更多贴心细节**：全局快捷键 **`Alt + Q`** 呼出/隐藏、**▤ 迷你侧边栏模式**、系统托盘常驻、微信 3.x `CustomEmotion` / `.dat` 目录自动监控同步。
 
+### 6. 📱 安卓伴侣端 + 局域网 Wi‑Fi 扫码双向同步
+- **零服务器局域网秒传**：桌面端内置轻量 HTTP 局域网同步服务（无需管理员权限），点击顶部 **`📱`** 按钮即可生成配对二维码与 6 位同步码；
+- **安卓端完整体验**（`dist\WQStickerBridge-Android.apk`，支持 Android 8.0+）：
+  - **离线扫码配对**（不依赖 Google 服务，国产手机开箱即用）或手动输入 IP + 同步码一键双向增量同步；
+  - **电脑 ↔ 手机双向互传**：电脑表情、收藏、排序与常用 Emoji 自动同步到手机；手机相册新导入或分享进来的表情自动回传至电脑端实时入库；
+  - **一键发 QQ / 发微信 / 存相册（保 GIF）**：支持直接调起 QQ / TIM / 微信发送动图表情，也可原样保存到 `Pictures/WQ表情桥/` 保留 GIF 动画；
+  - **聊天悬浮球快捷面板**：开启悬浮窗后在 QQ / 微信聊天界面侧边展示可拖动贴边悬浮球，点开一键发表情包或复制与桌面端同步的 142 个高频 Emoji。
+
 ## 快捷键一览
 
 | 快捷键 / 操作 | 功能 |
@@ -67,9 +75,13 @@
 # 编译 Release
 dotnet build src\WQStickerBridge\WQStickerBridge.csproj -c Release
 
-# 运行全部 26 项自动化验证测试（含格式解码、自动裁切、多场景循环检测回归）
+# 运行全部 46 项桌面端自动化验证测试（含格式解码、自动裁切、循环检测、智能去重、Emoji、窗口吸附与局域网同步 API）
 dotnet run --project tests\WQStickerBridge.Tests\WQStickerBridge.Tests.csproj -c Release
 
 # 打包独立单文件 exe 到 dist\
 dotnet publish src\WQStickerBridge\WQStickerBridge.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o dist
+
+# 构建安卓端 APK（需要 JDK 17/21 + Android SDK）
+cd android
+gradle :app:testDebugUnitTest :app:assembleRelease
 ```

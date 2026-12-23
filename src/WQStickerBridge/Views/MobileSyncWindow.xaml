@@ -1,0 +1,239 @@
+<Window x:Class="WQStickerBridge.Views.MobileSyncWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="手机局域网同步 - WQ表情桥"
+        Width="440"
+        Height="610"
+        WindowStartupLocation="CenterOwner"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        Background="#13161C"
+        Foreground="#E8ECF4">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      ResizeBorderThickness="0"
+                      GlassFrameThickness="1"
+                      CornerRadius="12" />
+    </WindowChrome.WindowChrome>
+
+    <Border BorderBrush="#2A3140" BorderThickness="1" Background="#13161C">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="44" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Title Bar -->
+            <Border Grid.Row="0"
+                    Background="#181C24"
+                    BorderBrush="#232834"
+                    BorderThickness="0,0,0,1"
+                    MouseLeftButtonDown="OnTitleBarMouseDown">
+                <Grid Margin="14,0,8,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="📱" FontSize="15" Margin="0,0,7,0" VerticalAlignment="Center" />
+                        <TextBlock Text="手机局域网双向同步"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F0F4FA"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <Button HorizontalAlignment="Right"
+                            Style="{StaticResource IconBtnStyle}"
+                            Width="28" Height="28"
+                            Content="✕"
+                            FontSize="12"
+                            Click="OnCloseClick" />
+                </Grid>
+            </Border>
+
+            <!-- Main Content -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="16,14,16,16">
+                <StackPanel>
+                    <!-- Service Status Banner -->
+                    <Border x:Name="StatusBanner"
+                            Background="#18222C"
+                            BorderBrush="#243547"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12,10"
+                            Margin="0,0,0,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#10B981" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ServiceStatusTitle"
+                                               Text="同步服务已开启"
+                                               FontSize="13"
+                                               FontWeight="SemiBold"
+                                               Foreground="#F0F4FA" />
+                                </StackPanel>
+                                <TextBlock x:Name="ServiceStatusSub"
+                                           Text="手机和电脑连接同一 Wi-Fi 后，用安卓端扫码即可秒传"
+                                           FontSize="11.5"
+                                           Foreground="#94A3B8"
+                                           Margin="0,3,0,0"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <Button x:Name="ToggleServiceBtn"
+                                    Grid.Column="1"
+                                    Height="30"
+                                    Padding="12,0"
+                                    Margin="10,0,0,0"
+                                    Cursor="Hand"
+                                    BorderThickness="0"
+                                    Click="OnToggleServiceClick">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <TextBlock x:Name="ToggleServiceLabel" Text="停止服务" FontSize="12" FontWeight="SemiBold" Foreground="White" />
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                    <!-- QR Code Card -->
+                    <Border Background="#181D27"
+                            BorderBrush="#252D3D"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="14"
+                            Margin="0,0,0,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="178" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- High-contrast white QR container -->
+                            <Border Background="White"
+                                    CornerRadius="10"
+                                    Padding="8"
+                                    Width="168"
+                                    Height="168"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center">
+                                <Image x:Name="QrImage"
+                                       Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                            </Border>
+
+                            <!-- Manual Pairing Info -->
+                            <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="局域网 IP 地址" FontSize="11" Foreground="#8A96A8" Margin="0,0,0,4" />
+                                <ComboBox x:Name="IpComboBox"
+                                          Height="28"
+                                          FontSize="11.5"
+                                          SelectionChanged="OnIpSelectionChanged"
+                                          Margin="0,0,0,10" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="端口" FontSize="11" Foreground="#8A96A8" />
+                                        <TextBlock x:Name="PortText" Text="19527" FontSize="15" FontWeight="Bold" Foreground="#38BDF8" Margin="0,2,0,0" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="6 位同步码" FontSize="11" Foreground="#8A96A8" />
+                                        <TextBlock x:Name="TokenText" Text="000000" FontSize="15" FontWeight="Bold" Foreground="#34D399" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Height="26" Padding="9,0" Margin="0,0,6,0"
+                                            Background="#232B3A" Foreground="#D7E0EE" BorderThickness="0"
+                                            Cursor="Hand" Click="OnCopyAddressClick">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                        <TextBlock Text="📋 复制信息" FontSize="11" />
+                                    </Button>
+
+                                    <Button Height="26" Padding="9,0"
+                                            Background="#232B3A" Foreground="#D7E0EE" BorderThickness="0"
+                                            Cursor="Hand" Click="OnRegenerateTokenClick">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                        <TextBlock Text="↻ 换同步码" FontSize="11" />
+                                    </Button>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Options -->
+                    <CheckBox x:Name="AutoStartCheckBox"
+                              Content="桌面端启动时自动开启手机局域网同步服务"
+                              Foreground="#CBD5E1"
+                              FontSize="12"
+                              Margin="2,0,0,10"
+                              Checked="OnAutoStartChanged"
+                              Unchecked="OnAutoStartChanged" />
+
+                    <!-- Tips -->
+                    <Border Background="#181C24"
+                            BorderBrush="#252B37"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="10,8"
+                            Margin="0,0,0,12">
+                        <TextBlock Text="💡 若手机连不上：1) 确认手机和电脑连同一 Wi-Fi；2) 首次启动时若弹出 Windows 防火墙提示，请勾选「专用网络」并允许访问；3) 若开着代理软件，在上方下拉框切回真实 Wi-Fi 网卡 IP。"
+                                   FontSize="11"
+                                   Foreground="#8D99AE"
+                                   TextWrapping="Wrap"
+                                   LineHeight="17" />
+                    </Border>
+
+                    <!-- Live Sync Log -->
+                    <TextBlock Text="同步活动日志" FontSize="11.5" FontWeight="SemiBold" Foreground="#94A3B8" Margin="2,0,0,5" />
+                    <Border Background="#0E1117"
+                            BorderBrush="#232936"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Height="122"
+                            Padding="8">
+                        <ListBox x:Name="LogListBox"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 Foreground="#94A3B8"
+                                 FontFamily="Consolas, Microsoft YaHei UI"
+                                 FontSize="11"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Padding" Value="2,2" />
+                                    <Setter Property="IsHitTestVisible" Value="False" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                        </ListBox>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</Window>

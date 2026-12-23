@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly WeChatFolderSyncService _folderSyncService;
     private readonly ClipboardCaptureService _clipboardService;
     private readonly QQWindowTrackerService _qqTracker;
+    private readonly LanSyncServerService _lanSyncServer;
     private readonly TrayIconService _trayService;
     private readonly WeChatEnvironmentInfo _weChatEnv;
     private bool _isCapturingOverlay;
@@ -52,6 +53,7 @@ public partial class MainWindow : Window
         _folderSyncService = new WeChatFolderSyncService(_libraryService);
         _clipboardService = new ClipboardCaptureService(_libraryService, _settingsService);
         _qqTracker = new QQWindowTrackerService(Dispatcher);
+        _lanSyncServer = new LanSyncServerService(_libraryService, _settingsService);
         _weChatEnv = WeChatPathDetector.Detect();
         _trayService = new TrayIconService(
             _settingsService.Current.AutoCaptureClipboard,
@@ -103,6 +105,29 @@ public partial class MainWindow : Window
         _qqTracker.TargetVisibilityChanged += OnDockedTargetVisibilityChanged;
         _qqTracker.TargetForegroundActivated += OnDockedTargetForegroundActivated;
 
+        _lanSyncServer.StickerReceivedFromMobile += item =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                UpsertStickerInMemory(item, bringToFront: true);
+                RefreshGrid();
+                SetStatus($"已同步手机表情「{item.DisplayName}」({item.Format}) — 可直接拖入 QQ！");
+            });
+        };
+
+        _lanSyncServer.LibraryChangedFromMobile += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                LoadInitialStickers();
+            });
+        };
+
+        _lanSyncServer.RunningStateChanged += _ =>
+        {
+            Dispatcher.BeginInvoke(UpdateMobileSyncVisual);
+        };
+
         _trayService.ShowRequested += () => Dispatcher.Invoke(ToggleWindowVisibility);
         _trayService.GrabStickerRequested += () => Dispatcher.Invoke(() => _ = LaunchScreenCaptureAsync());
         _trayService.DockToWeChatRequested += () => Dispatcher.Invoke(() => ToggleDockTarget(DockTarget.WeChat));
@@ -148,6 +173,7 @@ public partial class MainWindow : Window
 
         ApplyCompactLayout(s.CompactMode);
         UpdatePinVisual();
+        UpdateMobileSyncVisual();
         UpdateDockVisual(waiting: false);
     }
 
@@ -194,6 +220,12 @@ public partial class MainWindow : Window
         {
             bool found = _qqTracker.Start(_settingsService.Current.DockTarget);
             UpdateDockVisual(waiting: !found);
+        }
+
+        if (_settingsService.Current.LanSyncAutoStart)
+        {
+            _lanSyncServer.Start(out _);
+            UpdateMobileSyncVisual();
         }
 
         // Lazily backfill perceptual visual fingerprints for existing stickers in background
@@ -1529,6 +1561,25 @@ public partial class MainWindow : Window
         await StartWeChatSyncAsync();
     }
 
+    private void OnOpenMobileSyncClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new MobileSyncWindow(_lanSyncServer, _settingsService) { Owner = this };
+        dlg.ShowDialog();
+        UpdateMobileSyncVisual();
+    }
+
+    private void UpdateMobileSyncVisual()
+    {
+        if (MobileSyncBtn == null) return;
+        bool running = _lanSyncServer.IsRunning;
+        MobileSyncBtn.Foreground = running
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153))
+            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(168, 178, 198));
+        MobileSyncBtn.ToolTip = running
+            ? $"手机局域网同步运行中（端口 {_lanSyncServer.ActivePort} · 同步码 {_lanSyncServer.Token}）"
+            : "手机局域网同步（安卓端扫码互传表情）";
+    }
+
     private async void OnOpenSettingsClick(object sender, RoutedEventArgs e)
     {
         var dlg = new SettingsWindow(_settingsService.Current, _weChatEnv) { Owner = this };
@@ -1668,6 +1719,7 @@ public partial class MainWindow : Window
                 NativeMethods.UnregisterHotKey(hwnd, HotkeyIdGrab);
             }
             _hwndSource?.RemoveHook(WndProc);
+            _lanSyncServer.Dispose();
             _qqTracker.Dispose();
             _folderSyncService.Dispose();
             _trayService.Dispose();

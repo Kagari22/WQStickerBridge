@@ -79,6 +79,13 @@
                                 ToolTip="切换迷你侧边栏模式"
                                 Click="OnToggleCompactClick" />
 
+                        <Button x:Name="MobileSyncBtn"
+                                Style="{StaticResource IconBtnStyle}"
+                                Width="26" Height="26"
+                                Content="📱"
+                                ToolTip="手机局域网同步（安卓端扫码互传表情）"
+                                Click="OnOpenMobileSyncClick" />
+
                         <Button Style="{StaticResource IconBtnStyle}"
                                 Width="26" Height="26"
                                 Content="⚙"

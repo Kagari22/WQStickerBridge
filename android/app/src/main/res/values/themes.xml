@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WQStickerBridge" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#13161C</item>
+        <item name="android:navigationBarColor">#13161C</item>
+        <item name="android:windowBackground">#13161C</item>
+    </style>
+</resources>

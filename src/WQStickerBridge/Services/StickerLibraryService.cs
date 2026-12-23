@@ -610,6 +610,50 @@ public sealed class StickerLibraryService
         }
     }
 
+    public List<StickerItem> GetSnapshotOrdered()
+    {
+        _lock.Wait();
+        try
+        {
+            return GetOrderedUnsafe();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public StickerItem? GetById(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        _lock.Wait();
+        try
+        {
+            return _itemsById.TryGetValue(id.Trim(), out var item) ? item : null;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void SetFavorite(StickerItem item, bool isFavorite)
+    {
+        _lock.Wait();
+        try
+        {
+            if (item.IsFavorite != isFavorite)
+            {
+                item.IsFavorite = isFavorite;
+                SaveIndexUnsafe();
+            }
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public void UpdateMetadata(StickerItem item, string newName, string newTags)
     {
         _lock.Wait();

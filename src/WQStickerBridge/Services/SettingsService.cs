@@ -12,11 +12,13 @@ public sealed class SettingsService
 
     public AppSettings Current { get; private set; }
 
-    public SettingsService()
+    public SettingsService(string? customSettingsDir = null)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WQStickerBridge");
+        string dir = string.IsNullOrWhiteSpace(customSettingsDir)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WQStickerBridge")
+            : customSettingsDir;
         Directory.CreateDirectory(dir);
         _settingsPath = Path.Combine(dir, "settings.json");
         Current = Load();

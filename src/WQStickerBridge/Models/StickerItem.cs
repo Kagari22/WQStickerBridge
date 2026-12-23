@@ -11,7 +11,8 @@ public enum StickerSource
     WeChatAutoSync,
     ClipboardCapture,
     DragDropImport,
-    FolderImport
+    FolderImport,
+    MobileSync
 }
 
 public class StickerItem : INotifyPropertyChanged
@@ -82,6 +83,7 @@ public class StickerItem : INotifyPropertyChanged
         StickerSource.ClipboardCapture => "剪贴板捕获",
         StickerSource.DragDropImport => "拖入",
         StickerSource.FolderImport => "文件夹导入",
+        StickerSource.MobileSync => "手机同步",
         _ => "本地"
     };
 

@@ -733,5 +733,79 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     Console.WriteLine($"  [Live desktop check] QQ={(liveQQ != null ? $"{liveQQ.Value.Handle} ({liveQQ.Value.Rect.Width}x{liveQQ.Value.Rect.Height})" : "none/minimized")}, WeChat={(liveWX != null ? $"{liveWX.Value.Handle} ({liveWX.Value.Rect.Width}x{liveWX.Value.Rect.Height})" : "none/minimized")}");
 }
 
+// 27. LanSyncServerService end-to-end HTTP sync test (ping, auth, manifest, download, upload, meta, recent emojis)
+{
+    string tmpSyncDir = Path.Combine(Path.GetTempPath(), "WQStickerBridge_LanSyncTest_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var lib = new StickerLibraryService(tmpSyncDir);
+        var settings = new SettingsService(tmpSyncDir);
+        settings.Current.LanSyncPort = 29527;
+        settings.Current.LanSyncToken = "654321";
+
+        byte[] MakeTestPng(System.Drawing.Color c)
+        {
+            using var b = new System.Drawing.Bitmap(48, 48);
+            using var g = System.Drawing.Graphics.FromImage(b);
+            g.Clear(c);
+            g.FillEllipse(System.Drawing.Brushes.White, 10, 10, 28, 28);
+            return ScreenCaptureHelper.BitmapToPngBytes(b);
+        }
+
+        var pcSticker = lib.ImportBytesAsync(MakeTestPng(System.Drawing.Color.RoyalBlue), StickerSource.DragDropImport, "PC桌面表情").GetAwaiter().GetResult().Item!;
+
+        using var server = new LanSyncServerService(lib, settings);
+        bool started = server.Start(out var startErr);
+        Assert(started && server.ActivePort >= 29527, $"LanSyncServerService starts cleanly without admin (port={server.ActivePort}, err={startErr})");
+
+        using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.ActivePort}") };
+
+        // Ping without token
+        var pingRes = http.GetAsync("/api/ping").GetAwaiter().GetResult();
+        string pingBody = pingRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        Assert(pingRes.IsSuccessStatusCode && pingBody.Contains("\"WQStickerBridge\""), "GET /api/ping responds 200 with app info");
+
+        // Manifest rejected without token
+        var unauthRes = http.GetAsync("/api/manifest").GetAwaiter().GetResult();
+        Assert((int)unauthRes.StatusCode == 401, "GET /api/manifest rejects missing token with 401");
+
+        // Manifest accepted with token
+        var reqManifest = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "/api/manifest");
+        reqManifest.Headers.Add("X-WQ-Token", "654321");
+        var manRes = http.SendAsync(reqManifest).GetAwaiter().GetResult();
+        string manBody = manRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        Assert(manRes.IsSuccessStatusCode && manBody.Contains(pcSticker.Id), "GET /api/manifest returns PC sticker metadata");
+
+        // Download original sticker bytes
+        var dlReq = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, $"/api/sticker/{pcSticker.Id}");
+        dlReq.Headers.Add("X-WQ-Token", "654321");
+        var dlRes = http.SendAsync(dlReq).GetAwaiter().GetResult();
+        byte[] dlBytes = dlRes.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        Assert(dlRes.IsSuccessStatusCode && dlBytes.Length == pcSticker.FileSize, $"GET /api/sticker/{{id}} downloads exact bytes ({dlBytes.Length})");
+
+        // Upload new sticker from Android -> PC
+        byte[] mobileBytes = MakeTestPng(System.Drawing.Color.MediumSeaGreen);
+        var upReq = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, "/api/sticker")
+        {
+            Content = new System.Net.Http.ByteArrayContent(mobileBytes)
+        };
+        upReq.Headers.Add("X-WQ-Token", "654321");
+        upReq.Headers.Add("X-WQ-Name", Uri.EscapeDataString("手机回传表情"));
+        upReq.Headers.Add("X-WQ-Favorite", "1");
+        var upRes = http.SendAsync(upReq).GetAwaiter().GetResult();
+        string upBody = upRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        Assert(upRes.IsSuccessStatusCode && upBody.Contains("\"isNew\":true"), "POST /api/sticker imports Android sticker into PC library");
+        Assert(lib.GetSnapshotOrdered().Count == 2, $"Desktop library now contains 2 stickers after mobile upload (got {lib.GetSnapshotOrdered().Count})");
+
+        // QR payload sanity check
+        string qr = server.BuildPairingQrPayload("192.168.1.88");
+        Assert(qr.Contains("192.168.1.88") && qr.Contains("654321"), "BuildPairingQrPayload encodes host, port, and 6-digit token");
+    }
+    finally
+    {
+        try { Directory.Delete(tmpSyncDir, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

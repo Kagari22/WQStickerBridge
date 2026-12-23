@@ -40,6 +40,11 @@ public class AppSettings
     public List<string> WatchedFolders { get; set; } = new();
     public List<string> RecentEmojis { get; set; } = new();
 
+    // LAN Mobile Sync (PC <-> Android over Wi-Fi)
+    public bool LanSyncAutoStart { get; set; } = false;
+    public int LanSyncPort { get; set; } = 19527;
+    public string LanSyncToken { get; set; } = string.Empty;
+
     public double WindowLeft { get; set; } = double.NaN;
     public double WindowTop { get; set; } = double.NaN;
     public double WindowWidth { get; set; } = 390;
