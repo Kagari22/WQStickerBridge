@@ -44,7 +44,8 @@ public sealed record WebDavSyncResult(
     int Uploaded,
     int Skipped,
     string Message,
-    int Deleted = 0);
+    int Deleted = 0,
+    bool QuotaOrRateLimited = false);
 
 /// <summary>
 /// Cross-network bidirectional WebDAV cloud sync engine (compatible with Jianguoyun, Alist, Nextcloud, NAS).
@@ -57,7 +58,7 @@ public sealed class WebDavSyncService
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
-        WriteIndented = true
+        WriteIndented = false
     };
 
     private static readonly HttpMethod MkColMethod = new("MKCOL");
@@ -382,10 +383,21 @@ public sealed class WebDavSyncService
                 string fileName = $"{l.Id}{ext}";
                 string mime = FormatToMime(l.Format);
 
-                bool putOk = await PutBytesAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", bytes, mime, ct);
-                if (putOk)
+                var putRes = await PutBytesAsync(client, $"{stickersUrl}/{Uri.EscapeDataString(fileName)}", bytes, mime, ct);
+                if (putRes.Ok)
                 {
                     uploaded++;
+                }
+                else if (putRes.QuotaOrRateLimited)
+                {
+                    return new WebDavSyncResult(
+                        false,
+                        downloaded,
+                        uploaded,
+                        skipped,
+                        putRes.FriendlyError ?? "云端上传流量或频率已受限，请稍后再试",
+                        deletedLocally + deletedRemotely,
+                        QuotaOrRateLimited: true);
                 }
             }
 
@@ -409,9 +421,8 @@ public sealed class WebDavSyncService
             _settingsService.Current.RecentEmojis = mergedEmojis;
             _settingsService.Save();
 
-            // 6. Write merged manifest.json back to cloud
+            // 6. Write merged manifest.json back to cloud ONLY when something actually changed (saves Jianguoyun monthly quota!)
             // Mid-sync race guard: re-check local tombstones in case user deleted a sticker while step 2/4 ran!
-            onProgress?.Invoke("正在更新云端表情清单...", totalOps, totalOps);
             foreach (var (id, ts) in _libraryService.GetDeletedIdsSnapshot())
             {
                 long readdTs = mergedReadded.TryGetValue(id, out long r) ? r : 0L;
@@ -464,28 +475,54 @@ public sealed class WebDavSyncService
                 };
             }
 
-            var outManifest = new CloudManifest
-            {
-                Version = 2,
-                UpdatedBy = Environment.MachineName,
-                UpdatedAtUtc = DateTime.UtcNow,
-                RecentEmojis = mergedEmojis,
-                DeletedIds = mergedDeleted,
-                ReaddedIds = mergedReadded,
-                Stickers = mergedEntries.Values.OrderBy(x => x.SortOrder).ThenByDescending(x => x.AddedAtUtc).ToList()
-            };
+            var orderedOutStickers = mergedEntries.Values.OrderBy(x => x.SortOrder).ThenByDescending(x => x.AddedAtUtc).ToList();
+            bool needManifestWrite = NeedsManifestWrite(
+                remoteManifest,
+                uploaded,
+                deletedRemotely,
+                orderedOutStickers,
+                mergedDeleted,
+                mergedReadded,
+                mergedEmojis);
 
-            byte[] manifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outManifest, JsonOpts));
-            bool manifestSaved = await PutBytesAsync(client, manifestUrl, manifestBytes, "application/json; charset=utf-8", ct);
-            if (!manifestSaved)
-                return new WebDavSyncResult(false, downloaded, uploaded, skipped, "表情已传输，但写入云端 manifest.json 失败", deletedLocally + deletedRemotely);
+            if (needManifestWrite)
+            {
+                onProgress?.Invoke("正在更新云端表情清单...", totalOps, totalOps);
+                var outManifest = new CloudManifest
+                {
+                    Version = 2,
+                    UpdatedBy = Environment.MachineName,
+                    UpdatedAtUtc = DateTime.UtcNow,
+                    RecentEmojis = mergedEmojis,
+                    DeletedIds = mergedDeleted,
+                    ReaddedIds = mergedReadded,
+                    Stickers = orderedOutStickers
+                };
+
+                byte[] manifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outManifest, JsonOpts));
+                var manifestPut = await PutBytesAsync(client, manifestUrl, manifestBytes, "application/json; charset=utf-8", ct);
+                if (!manifestPut.Ok)
+                {
+                    string errMsg = !string.IsNullOrWhiteSpace(manifestPut.FriendlyError)
+                        ? manifestPut.FriendlyError
+                        : $"写入云端 manifest.json 失败（HTTP {manifestPut.StatusCode}）";
+                    return new WebDavSyncResult(
+                        false,
+                        downloaded,
+                        uploaded,
+                        skipped,
+                        errMsg,
+                        deletedLocally + deletedRemotely,
+                        QuotaOrRateLimited: manifestPut.QuotaOrRateLimited);
+                }
+            }
 
             // Refresh our cached remote ETag/Last-Modified so the next 60s HEAD poll knows we're already up-to-date
             var postProbe = await ProbeRemoteManifestAsync(config, ct);
             if (postProbe.Exists && !string.IsNullOrEmpty(postProbe.ChangeTag))
                 LastKnownRemoteTag = postProbe.ChangeTag;
 
-            if (downloaded > 0 || deletedLocally > 0 || mergedEmojis.Count > 0)
+            if (downloaded > 0 || deletedLocally > 0)
                 LibraryUpdated?.Invoke();
 
             string delPart = (deletedLocally + deletedRemotely) > 0 ? $" · 同步删除 {deletedLocally + deletedRemotely} 个" : "";
@@ -494,7 +531,7 @@ public sealed class WebDavSyncService
                 downloaded,
                 uploaded,
                 skipped,
-                $"云同步完成：下载 {downloaded} 个 · 上传 {uploaded} 个{delPart} · 云端共 {outManifest.Stickers.Count} 个表情",
+                $"云同步完成：下载 {downloaded} 个 · 上传 {uploaded} 个{delPart} · 云端共 {orderedOutStickers.Count} 个表情",
                 deletedLocally + deletedRemotely);
         }
         catch (OperationCanceledException)
@@ -511,13 +548,72 @@ public sealed class WebDavSyncService
         }
     }
 
+    private static bool NeedsManifestWrite(
+        CloudManifest? remote,
+        int uploaded,
+        int deletedRemotely,
+        List<CloudStickerEntry> outStickers,
+        Dictionary<string, long> mergedDeleted,
+        Dictionary<string, long> mergedReadded,
+        List<string> mergedEmojis)
+    {
+        if (remote == null || remote.Version < 2 || uploaded > 0 || deletedRemotely > 0)
+            return true;
+
+        if (!DictEquals(remote.DeletedIds, mergedDeleted) || !DictEquals(remote.ReaddedIds, mergedReadded))
+            return true;
+
+        var remoteEmojis = remote.RecentEmojis ?? new List<string>();
+        if (!remoteEmojis.SequenceEqual(mergedEmojis, StringComparer.Ordinal))
+            return true;
+
+        var remoteStickers = remote.Stickers ?? new List<CloudStickerEntry>();
+        if (remoteStickers.Count != outStickers.Count)
+            return true;
+
+        for (int i = 0; i < outStickers.Count; i++)
+        {
+            var a = remoteStickers[i];
+            var b = outStickers[i];
+            if (!string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(a.DisplayName, b.DisplayName, StringComparison.Ordinal) ||
+                a.IsFavorite != b.IsFavorite ||
+                a.SortOrder != b.SortOrder ||
+                !string.Equals(a.Tags ?? string.Empty, b.Tags ?? string.Empty, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool DictEquals(Dictionary<string, long>? a, Dictionary<string, long> b)
+    {
+        int aCount = a?.Count ?? 0;
+        if (aCount != b.Count) return false;
+        if (a == null) return true;
+        foreach (var (k, v) in b)
+        {
+            if (!a.TryGetValue(k, out long av) || av != v)
+                return false;
+        }
+        return true;
+    }
+
     private static string? ExtractChangeTag(HttpResponseMessage resp)
     {
         if (resp.Headers.ETag != null && !string.IsNullOrWhiteSpace(resp.Headers.ETag.Tag))
             return resp.Headers.ETag.Tag.Trim();
+        // Jianguoyun sometimes returns unquoted ETag headers that .NET's strict EntityTagHeaderValue ignores
+        if (resp.Headers.TryGetValues("ETag", out var rawEtags))
+        {
+            string? first = rawEtags.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim();
+            if (!string.IsNullOrEmpty(first))
+                return first;
+        }
         if (resp.Content.Headers.LastModified.HasValue)
             return resp.Content.Headers.LastModified.Value.ToUnixTimeSeconds().ToString();
-        if (resp.Content.Headers.ContentLength.HasValue)
+        if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value > 0)
             return "len:" + resp.Content.Headers.ContentLength.Value;
         return null;
     }
@@ -567,7 +663,12 @@ public sealed class WebDavSyncService
             if (resp.StatusCode == HttpStatusCode.NotFound)
                 return null;
             if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+            {
+                string errBody = await resp.Content.ReadAsStringAsync(ct);
+                if (errBody.Contains("TrafficRateExhausted", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("坚果云本月免费流量已用尽（TrafficRateExhausted），请等次月 1 日重置或临时改用「局域网 Wi-Fi 直连」");
                 throw new InvalidOperationException("WebDAV 认证失败（401/403），请核对账号和应用密码");
+            }
             if (!resp.IsSuccessStatusCode)
                 return null;
 
@@ -594,12 +695,36 @@ public sealed class WebDavSyncService
         }
     }
 
-    private static async Task<bool> PutBytesAsync(HttpClient client, string url, byte[] bytes, string contentType, CancellationToken ct)
+    private sealed record PutOutcome(bool Ok, int StatusCode, bool QuotaOrRateLimited, string? FriendlyError);
+
+    private static async Task<PutOutcome> PutBytesAsync(HttpClient client, string url, byte[] bytes, string contentType, CancellationToken ct)
     {
         using var content = new ByteArrayContent(bytes);
         content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
         using var resp = await client.PutAsync(url, content, ct);
-        return resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Created || resp.StatusCode == HttpStatusCode.NoContent;
+        int code = (int)resp.StatusCode;
+        if (resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Created || resp.StatusCode == HttpStatusCode.NoContent)
+            return new PutOutcome(true, code, false, null);
+
+        string errBody = string.Empty;
+        try { errBody = await resp.Content.ReadAsStringAsync(ct); } catch { }
+
+        if (errBody.Contains("TrafficRateExhausted", StringComparison.OrdinalIgnoreCase))
+        {
+            return new PutOutcome(
+                false,
+                code,
+                QuotaOrRateLimited: true,
+                "坚果云本月免费上传流量（1 GB/月）已用尽（HTTP 403 TrafficRateExhausted），请等次月 1 日重置、切换其他 WebDAV，或临时改用「局域网 Wi-Fi 直连」同步");
+        }
+        if (code == 507)
+            return new PutOutcome(false, code, QuotaOrRateLimited: true, "云盘存储空间已满（HTTP 507），请清理空间后重试");
+        if (code == 429 || code == 503)
+            return new PutOutcome(false, code, QuotaOrRateLimited: true, $"云端服务触发频率限制（HTTP {code}），已自动暂停，请稍后再试");
+        if (code == 401 || code == 403)
+            return new PutOutcome(false, code, QuotaOrRateLimited: false, $"WebDAV 写入被拒绝（HTTP {code}），请检查账号、应用密码或目录权限");
+
+        return new PutOutcome(false, code, QuotaOrRateLimited: false, $"写入云端失败（HTTP {code} {resp.ReasonPhrase}）");
     }
 
     private static async Task DeleteRemoteFileAsync(HttpClient client, string url, CancellationToken ct)

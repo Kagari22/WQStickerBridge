@@ -681,7 +681,8 @@ public sealed class StickerLibraryService
         {
             item.UseCount++;
             item.LastUsedAt = DateTime.Now;
-            SaveIndexUnsafe();
+            // Local usage counter should NOT trigger a WebDAV cloud upload every time the user sends a sticker!
+            SaveIndexUnsafe(raiseMutated: false);
         }
         finally
         {

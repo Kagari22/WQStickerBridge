@@ -20,6 +20,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
     private readonly object _debounceLock = new();
     private CancellationTokenSource? _debounceCts;
     private CancellationTokenSource? _loopCts;
+    private DateTime _quotaPauseUntilUtc = DateTime.MinValue;
     private bool _disposed;
 
     public event Action<WebDavSyncResult>? AutoSyncCompleted;
@@ -53,8 +54,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                 if (IsEnabledAndConfigured(out var initCfg) && _settingsService.Current.WebDavAutoSyncOnStartup)
                 {
                     var res = await _webDavService.SyncBidirectionalAsync(initCfg, null, ct);
-                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
-                        AutoSyncCompleted?.Invoke(res);
+                    HandleAutoSyncOutcome(res);
                 }
             }
             catch { }
@@ -71,7 +71,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     break;
                 }
 
-                if (!IsEnabledAndConfigured(out var cfg))
+                if (!IsEnabledAndConfigured(out var cfg) || DateTime.UtcNow < _quotaPauseUntilUtc)
                 {
                     backoffMultiplier = 1;
                     continue;
@@ -97,8 +97,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     }
 
                     var res = await _webDavService.SyncBidirectionalAsync(cfg, null, ct);
-                    if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
-                        AutoSyncCompleted?.Invoke(res);
+                    HandleAutoSyncOutcome(res);
                 }
                 catch (OperationCanceledException)
                 {
@@ -115,7 +114,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
     /// </summary>
     public void NotifyLocalChange()
     {
-        if (_disposed || !IsEnabledAndConfigured(out _))
+        if (_disposed || !IsEnabledAndConfigured(out _) || DateTime.UtcNow < _quotaPauseUntilUtc)
             return;
 
         CancellationToken token;
@@ -136,12 +135,23 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     return;
 
                 var res = await _webDavService.SyncBidirectionalAsync(cfg, null, token);
-                if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
-                    AutoSyncCompleted?.Invoke(res);
+                HandleAutoSyncOutcome(res);
             }
             catch (OperationCanceledException) { }
             catch { }
         }, token);
+    }
+
+    private void HandleAutoSyncOutcome(WebDavSyncResult res)
+    {
+        if (res.QuotaOrRateLimited)
+        {
+            // Stop hammering Jianguoyun when monthly traffic quota / rate limit is hit
+            _quotaPauseUntilUtc = DateTime.UtcNow.AddMinutes(30);
+            return;
+        }
+        if (res.Success && (res.Downloaded > 0 || res.Uploaded > 0 || res.Deleted > 0))
+            AutoSyncCompleted?.Invoke(res);
     }
 
     private bool IsEnabledAndConfigured(out WebDavConfig config)

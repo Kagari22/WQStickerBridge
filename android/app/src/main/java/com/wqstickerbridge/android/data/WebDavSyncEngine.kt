@@ -278,8 +278,18 @@ class WebDavSyncEngine(
                 val bytes = File(localItem.filePath).readBytes()
                 val fileName = "${localItem.id}${localItem.fileExtension}"
                 val encodedFile = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
-                if (putBytes("$stickersUrl/$encodedFile", auth, bytes, localItem.mimeType)) {
+                val putRes = putBytes("$stickersUrl/$encodedFile", auth, bytes, localItem.mimeType)
+                if (putRes.ok) {
                     uploaded++
+                } else if (putRes.quotaOrRateLimited) {
+                    return@withContext SyncSummary(
+                        success = false,
+                        downloadedCount = downloaded,
+                        uploadedCount = uploaded,
+                        skippedCount = skipped,
+                        deletedCount = deletedLocally + deletedRemotely,
+                        errorMessage = putRes.friendlyError ?: "云端上传流量已受限，请稍后再试"
+                    )
                 }
             }
 
@@ -373,12 +383,22 @@ class WebDavSyncEngine(
                     put("stickers", JSONArray().apply { mergedEntries.values.forEach { put(it) } })
                 }
 
-                putBytes(
+                val manifestPut = putBytes(
                     manifestUrl,
                     auth,
-                    outManifest.toString(2).toByteArray(StandardCharsets.UTF_8),
+                    outManifest.toString().toByteArray(StandardCharsets.UTF_8),
                     "application/json; charset=utf-8"
                 )
+                if (!manifestPut.ok) {
+                    return@withContext SyncSummary(
+                        success = false,
+                        downloadedCount = downloaded,
+                        uploadedCount = uploaded,
+                        skippedCount = skipped,
+                        deletedCount = deletedLocally + deletedRemotely,
+                        errorMessage = manifestPut.friendlyError ?: "写入云端 manifest.json 失败（HTTP ${manifestPut.statusCode}）"
+                    )
+                }
             }
 
             repository.saveWebDavConfig(config.copy(lastSyncEpochMs = System.currentTimeMillis()))
@@ -522,7 +542,14 @@ class WebDavSyncEngine(
         }.getOrNull()
     }
 
-    private fun putBytes(url: String, auth: String, bytes: ByteArray, mimeType: String): Boolean {
+    private data class PutOutcome(
+        val ok: Boolean,
+        val statusCode: Int,
+        val quotaOrRateLimited: Boolean = false,
+        val friendlyError: String? = null
+    )
+
+    private fun putBytes(url: String, auth: String, bytes: ByteArray, mimeType: String): PutOutcome {
         val req = Request.Builder()
             .url(url)
             .header("Authorization", auth)
@@ -530,7 +557,23 @@ class WebDavSyncEngine(
             .put(bytes.toRequestBody(mimeType.toMediaType()))
             .build()
         return client.newCall(req).execute().use { resp ->
-            resp.isSuccessful || resp.code == 201 || resp.code == 204
+            val code = resp.code
+            if (resp.isSuccessful || code == 201 || code == 204) {
+                return@use PutOutcome(ok = true, statusCode = code)
+            }
+            val errBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+            when {
+                errBody.contains("TrafficRateExhausted", ignoreCase = true) -> PutOutcome(
+                    ok = false,
+                    statusCode = code,
+                    quotaOrRateLimited = true,
+                    friendlyError = "坚果云本月免费上传流量（1 GB/月）已用尽（HTTP 403），请等次月 1 日重置、切换其他 WebDAV，或临时改用「局域网直连」同步"
+                )
+                code == 507 -> PutOutcome(false, code, true, "云盘存储空间已满（HTTP 507），请清理空间后重试")
+                code == 429 || code == 503 -> PutOutcome(false, code, true, "云端服务触发频率限制（HTTP $code），请稍后再试")
+                code == 401 || code == 403 -> PutOutcome(false, code, false, "WebDAV 写入被拒绝（HTTP $code），请检查账号与应用密码")
+                else -> PutOutcome(false, code, false, "写入云端失败（HTTP $code）")
+            }
         }
     }
 
