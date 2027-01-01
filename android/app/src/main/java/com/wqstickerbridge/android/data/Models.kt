@@ -79,9 +79,36 @@ data class WebDavConfig(
     }
 }
 
+data class S3Config(
+    val endpoint: String = "",
+    val bucket: String = "",
+    val region: String = "auto",
+    val keyPrefix: String = "WQStickerBridge",
+    val accessKeyId: String = "",
+    val secretAccessKey: String = "",
+    val forcePathStyle: Boolean = true,
+    val lastSyncEpochMs: Long = 0L
+) {
+    val isConfigured: Boolean
+        get() = endpoint.isNotBlank() && bucket.isNotBlank() && accessKeyId.isNotBlank() && secretAccessKey.isNotBlank()
+
+    val normalizedRegion: String
+        get() = region.trim().ifBlank { "auto" }
+
+    val normalizedPrefix: String
+        get() = keyPrefix.trim().trim('/')
+
+    fun buildObjectKey(relativePath: String): String {
+        val rel = relativePath.trim().trimStart('/')
+        val p = normalizedPrefix
+        return if (p.isEmpty()) rel else "$p/$rel"
+    }
+}
+
 sealed class QrParseResult {
     data class Lan(val config: PairingConfig) : QrParseResult()
     data class WebDav(val config: WebDavConfig) : QrParseResult()
+    data class S3(val config: S3Config) : QrParseResult()
 }
 
 data class PingResult(
@@ -111,9 +138,10 @@ data class SyncSummary(
 
 object PairingQrParser {
     /**
-     * Parses BOTH Desktop QR formats:
-     * 1) WebDAV QR: {"v":1,"type":"webdav","url":"https://dav.jianguoyun.com/dav/","folder":"WQStickerBridge","user":"...","pass":"..."}
-     * 2) LAN QR:    {"v":1,"host":"192.168.1.5","port":19527,"token":"123456","name":"MyPC"}
+     * Parses ALL Desktop QR formats:
+     * 1) S3 QR:     {"v":1,"type":"s3","ep":"https://...","bucket":"...","region":"auto","prefix":"WQStickerBridge","ak":"...","sk":"...","pathStyle":true}
+     * 2) WebDAV QR: {"v":1,"type":"webdav","url":"https://dav.jianguoyun.com/dav/","folder":"WQStickerBridge","user":"...","pass":"..."}
+     * 3) LAN QR:    {"v":1,"host":"192.168.1.5","port":19527,"token":"123456","name":"MyPC"}
      */
     fun parseAny(raw: String): QrParseResult? {
         val text = raw.trim()
@@ -121,7 +149,18 @@ object PairingQrParser {
         return try {
             val obj = JSONObject(text)
             val type = obj.optString("type", "").lowercase()
-            if (type == "webdav") {
+            if (type == "s3") {
+                val ep = obj.optString("ep", "").trim()
+                val bucket = obj.optString("bucket", "").trim()
+                val region = obj.optString("region", "auto").trim().ifBlank { "auto" }
+                val prefix = obj.optString("prefix", "WQStickerBridge").trim()
+                val ak = obj.optString("ak", "").trim()
+                val sk = obj.optString("sk", "")
+                val pathStyle = obj.optBoolean("pathStyle", true)
+                if (ep.isNotEmpty() && bucket.isNotEmpty() && ak.isNotEmpty() && sk.isNotEmpty()) {
+                    QrParseResult.S3(S3Config(ep, bucket, region, prefix, ak, sk, pathStyle))
+                } else null
+            } else if (type == "webdav") {
                 val url = obj.optString("url", "").trim()
                 val folder = obj.optString("folder", "WQStickerBridge").trim().ifBlank { "WQStickerBridge" }
                 val user = obj.optString("user", "").trim()

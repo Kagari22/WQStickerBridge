@@ -32,6 +32,7 @@ import com.wqstickerbridge.android.MainActivity
 import com.wqstickerbridge.android.R
 import com.wqstickerbridge.android.WQApp
 import com.wqstickerbridge.android.data.CommonEmojiCatalog
+import com.wqstickerbridge.android.data.S3SyncEngine
 import com.wqstickerbridge.android.data.StickerItem
 import com.wqstickerbridge.android.data.WebDavSyncEngine
 import com.wqstickerbridge.android.util.StickerShareHelper
@@ -59,6 +60,7 @@ class FloatingStickerService : Service() {
     private var sendTargetIsWeChat = false // false = QQ (default), true = WeChat
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val webDavSyncEngine = WebDavSyncEngine()
+    private val s3SyncEngine = S3SyncEngine()
 
     override fun onCreate() {
         super.onCreate()
@@ -74,10 +76,16 @@ class FloatingStickerService : Service() {
             while (isActive) {
                 delay(60_000L)
                 val repo = (application as WQApp).repository
+                if (!repo.autoRealtimeSync.value) continue
+                val mode = repo.preferredSyncMode.value
+                val s3 = repo.s3Config.value
                 val dav = repo.webDavConfig.value
-                if (repo.autoRealtimeSync.value && dav.isConfigured) {
-                    runCatching {
-                        webDavSyncEngine.syncIfRemoteChanged(dav, repo)
+                runCatching {
+                    when {
+                        mode == "s3" && s3.isConfigured -> s3SyncEngine.syncIfRemoteChanged(s3, repo)
+                        mode == "webdav" && dav.isConfigured -> webDavSyncEngine.syncIfRemoteChanged(dav, repo)
+                        s3.isConfigured -> s3SyncEngine.syncIfRemoteChanged(s3, repo)
+                        dav.isConfigured -> webDavSyncEngine.syncIfRemoteChanged(dav, repo)
                     }
                 }
             }

@@ -45,14 +45,24 @@ public class AppSettings
     public int LanSyncPort { get; set; } = 19527;
     public string LanSyncToken { get; set; } = string.Empty;
 
-    // WebDAV Cloud Sync (Jianguoyun / Alist / NAS — works across 5G/Wi-Fi anywhere)
+    // WebDAV Cloud Sync (Jianguoyun / InfiniCLOUD / Alist / NAS — works across 5G/Wi-Fi anywhere)
     public string WebDavUrl { get; set; } = "https://dav.jianguoyun.com/dav/";
     public string WebDavFolder { get; set; } = "WQStickerBridge";
     public string WebDavUsername { get; set; } = string.Empty;
     public string WebDavPassword { get; set; } = string.Empty;
     public bool WebDavAutoSyncOnStartup { get; set; } = true;
     public bool WebDavRealtimeSyncEnabled { get; set; } = true;
-    public string PreferredSyncMode { get; set; } = "webdav";
+
+    // S3-Compatible Object Storage Sync (Cloudflare R2 / Tencent COS / Aliyun OSS / Qiniu Kodo / MinIO)
+    public string S3Endpoint { get; set; } = string.Empty;
+    public string S3Bucket { get; set; } = string.Empty;
+    public string S3Region { get; set; } = "auto";
+    public string S3Prefix { get; set; } = "WQStickerBridge";
+    public string S3AccessKeyId { get; set; } = string.Empty;
+    public string S3SecretAccessKey { get; set; } = string.Empty;
+    public bool S3ForcePathStyle { get; set; } = true;
+
+    public string PreferredSyncMode { get; set; } = "s3"; // "s3" | "webdav" | "lan"
     public bool CheckUpdateOnStartup { get; set; } = true;
 
     public double WindowLeft { get; set; } = double.NaN;

@@ -43,7 +43,10 @@ class StickerRepository(private val context: Context) {
     private val _webDavConfig = MutableStateFlow(loadWebDavConfig())
     val webDavConfig: StateFlow<WebDavConfig> = _webDavConfig.asStateFlow()
 
-    private val _preferredSyncMode = MutableStateFlow(prefs.getString("sync_mode", "webdav") ?: "webdav")
+    private val _s3Config = MutableStateFlow(loadS3Config())
+    val s3Config: StateFlow<S3Config> = _s3Config.asStateFlow()
+
+    private val _preferredSyncMode = MutableStateFlow(prefs.getString("sync_mode", "s3") ?: "s3")
     val preferredSyncMode: StateFlow<String> = _preferredSyncMode.asStateFlow()
 
     private val _autoRealtimeSync = MutableStateFlow(prefs.getBoolean("auto_realtime_sync", true))
@@ -100,8 +103,37 @@ class StickerRepository(private val context: Context) {
         lastSyncEpochMs = prefs.getLong("webdav_lastSync", 0L)
     )
 
+    fun saveS3Config(config: S3Config) {
+        prefs.edit()
+            .putString("s3_ep", config.endpoint.trim())
+            .putString("s3_bucket", config.bucket.trim())
+            .putString("s3_region", config.normalizedRegion)
+            .putString("s3_prefix", config.keyPrefix.trim())
+            .putString("s3_ak", config.accessKeyId.trim())
+            .putString("s3_sk", config.secretAccessKey)
+            .putBoolean("s3_path_style", config.forcePathStyle)
+            .putLong("s3_lastSync", config.lastSyncEpochMs)
+            .apply()
+        _s3Config.value = config
+    }
+
+    private fun loadS3Config(): S3Config = S3Config(
+        endpoint = prefs.getString("s3_ep", "") ?: "",
+        bucket = prefs.getString("s3_bucket", "") ?: "",
+        region = prefs.getString("s3_region", "auto") ?: "auto",
+        keyPrefix = prefs.getString("s3_prefix", "WQStickerBridge") ?: "WQStickerBridge",
+        accessKeyId = prefs.getString("s3_ak", "") ?: "",
+        secretAccessKey = prefs.getString("s3_sk", "") ?: "",
+        forcePathStyle = prefs.getBoolean("s3_path_style", true),
+        lastSyncEpochMs = prefs.getLong("s3_lastSync", 0L)
+    )
+
     fun setPreferredSyncMode(mode: String) {
-        val clean = if (mode == "lan") "lan" else "webdav"
+        val clean = when (mode.lowercase()) {
+            "lan" -> "lan"
+            "webdav" -> "webdav"
+            else -> "s3"
+        }
         prefs.edit().putString("sync_mode", clean).apply()
         _preferredSyncMode.value = clean
     }
@@ -115,6 +147,12 @@ class StickerRepository(private val context: Context) {
 
     fun saveLastCloudTag(tag: String) {
         prefs.edit().putString("last_cloud_tag", tag).apply()
+    }
+
+    fun getLastS3Tag(): String? = prefs.getString("last_s3_tag", null)
+
+    fun saveLastS3Tag(tag: String) {
+        prefs.edit().putString("last_s3_tag", tag).apply()
     }
 
     fun recordRecentEmoji(glyph: String) {

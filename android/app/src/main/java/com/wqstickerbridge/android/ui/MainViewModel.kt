@@ -12,6 +12,8 @@ import com.wqstickerbridge.android.data.PairingConfig
 import com.wqstickerbridge.android.data.PairingQrParser
 import com.wqstickerbridge.android.data.PingResult
 import com.wqstickerbridge.android.data.QrParseResult
+import com.wqstickerbridge.android.data.S3Config
+import com.wqstickerbridge.android.data.S3SyncEngine
 import com.wqstickerbridge.android.data.StickerItem
 import com.wqstickerbridge.android.data.SyncProgress
 import com.wqstickerbridge.android.data.SyncSummary
@@ -43,12 +45,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = app.repository
     private val lanSyncEngine = LanSyncEngine()
     private val webDavSyncEngine = WebDavSyncEngine()
+    private val s3SyncEngine = S3SyncEngine()
     val updateManager = AppUpdateManager()
 
     val stickers: StateFlow<List<StickerItem>> = repo.stickers
     val recentEmojis: StateFlow<List<String>> = repo.recentEmojis
     val pairingConfig: StateFlow<PairingConfig> = repo.pairingConfig
     val webDavConfig: StateFlow<WebDavConfig> = repo.webDavConfig
+    val s3Config: StateFlow<S3Config> = repo.s3Config
     val preferredSyncMode: StateFlow<String> = repo.preferredSyncMode
     val autoRealtimeSync: StateFlow<Boolean> = repo.autoRealtimeSync
 
@@ -126,11 +130,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun triggerLightweightRemoteCheck(silent: Boolean) {
         if (_isSyncing.value) return
         if (!repo.autoRealtimeSync.value) return
+        val mode = repo.preferredSyncMode.value
+        val s3 = repo.s3Config.value
         val dav = repo.webDavConfig.value
-        if (!dav.isConfigured) return
+        val useS3 = (mode == "s3" && s3.isConfigured) || (mode != "webdav" && s3.isConfigured)
+        if (!useS3 && !dav.isConfigured) return
 
         viewModelScope.launch {
-            val res = webDavSyncEngine.syncIfRemoteChanged(dav, repo, forcePushLocal = false)
+            val res = if (useS3) {
+                s3SyncEngine.syncIfRemoteChanged(s3, repo, forcePushLocal = false)
+            } else {
+                webDavSyncEngine.syncIfRemoteChanged(dav, repo, forcePushLocal = false)
+            }
             if (res != null && res.success) {
                 _lastSyncSummary.value = res
                 if (res.downloadedCount > 0 || res.uploadedCount > 0 || res.deletedCount > 0) {
@@ -145,8 +156,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun scheduleDebouncedCloudPush() {
         if (!repo.autoRealtimeSync.value) return
+        val mode = repo.preferredSyncMode.value
+        val s3 = repo.s3Config.value
         val dav = repo.webDavConfig.value
-        if (!dav.isConfigured) return
+        val hasCloud = (mode == "s3" && s3.isConfigured) || (mode == "webdav" && dav.isConfigured) || s3.isConfigured || dav.isConfigured
+        if (!hasCloud) return
 
         debouncedPushJob?.cancel()
         debouncedPushJob = viewModelScope.launch {
@@ -157,10 +171,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(1_000L)
                 waits++
             }
+            if (!repo.autoRealtimeSync.value) return@launch
+            val curMode = repo.preferredSyncMode.value
+            val curS3 = repo.s3Config.value
             val curDav = repo.webDavConfig.value
-            if (!repo.autoRealtimeSync.value || !curDav.isConfigured) return@launch
+            val useS3 = (curMode == "s3" && curS3.isConfigured) || (curMode != "webdav" && curS3.isConfigured)
+            if (!useS3 && !curDav.isConfigured) return@launch
 
-            val res = webDavSyncEngine.syncBidirectional(curDav, repo)
+            val res = if (useS3) {
+                s3SyncEngine.syncBidirectional(curS3, repo)
+            } else {
+                webDavSyncEngine.syncBidirectional(curDav, repo)
+            }
             if (res.success) {
                 _lastSyncSummary.value = res
                 if (res.uploadedCount > 0 || res.downloadedCount > 0 || res.deletedCount > 0) {
@@ -314,6 +336,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleQrScanResult(rawQr: String) {
         when (val parsed = PairingQrParser.parseAny(rawQr)) {
+            is QrParseResult.S3 -> {
+                repo.saveS3Config(parsed.config)
+                repo.setPreferredSyncMode("s3")
+                _toastMessage.value = "已扫码导入 S3 配置（${parsed.config.bucket}），正在双向同步..."
+                startS3Sync(parsed.config)
+            }
             is QrParseResult.WebDav -> {
                 repo.saveWebDavConfig(parsed.config)
                 repo.setPreferredSyncMode("webdav")
@@ -328,6 +356,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             null -> {
                 _toastMessage.value = "未识别为 WQ表情桥 同步二维码，请扫描电脑端「📱 同步中心」里的二维码"
+            }
+        }
+    }
+
+    // --- S3-Compatible Object Storage Sync ---
+
+    fun updateS3Config(
+        endpoint: String,
+        bucket: String,
+        region: String,
+        prefix: String,
+        accessKey: String,
+        secretKey: String,
+        forcePathStyle: Boolean
+    ) {
+        val cur = repo.s3Config.value
+        repo.saveS3Config(
+            cur.copy(
+                endpoint = endpoint.trim(),
+                bucket = bucket.trim(),
+                region = region.trim().ifBlank { "auto" },
+                keyPrefix = prefix.trim(),
+                accessKeyId = accessKey.trim(),
+                secretAccessKey = secretKey,
+                forcePathStyle = forcePathStyle
+            )
+        )
+    }
+
+    fun testS3Connection(
+        endpoint: String,
+        bucket: String,
+        region: String,
+        prefix: String,
+        accessKey: String,
+        secretKey: String,
+        forcePathStyle: Boolean
+    ) {
+        updateS3Config(endpoint, bucket, region, prefix, accessKey, secretKey, forcePathStyle)
+        val cfg = repo.s3Config.value
+        viewModelScope.launch {
+            _pingResult.value = null
+            val res = s3SyncEngine.testConnection(cfg)
+            _pingResult.value = res
+            _toastMessage.value = if (res.reachable) {
+                "✅ S3 存储桶连接成功（${cfg.bucket}），可直接同步！"
+            } else {
+                res.error ?: "S3 连接失败"
+            }
+        }
+    }
+
+    fun startS3Sync(explicitConfig: S3Config? = null) {
+        if (_isSyncing.value) return
+        val cfg = explicitConfig ?: repo.s3Config.value
+        repo.setPreferredSyncMode("s3")
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _syncProgress.value = SyncProgress("准备连接 S3 对象存储...")
+            val summary = s3SyncEngine.syncBidirectional(cfg, repo) { progress ->
+                _syncProgress.value = progress
+            }
+            _lastSyncSummary.value = summary
+            _isSyncing.value = false
+            _syncProgress.value = null
+            _toastMessage.value = if (summary.success) {
+                val delStr = if (summary.deletedCount > 0) "，同步删除 ${summary.deletedCount} 个" else ""
+                "S3 同步完成：下载 ${summary.downloadedCount} 个，上传 ${summary.uploadedCount} 个$delStr"
+            } else {
+                summary.errorMessage ?: "S3 同步失败"
             }
         }
     }
@@ -429,11 +527,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startPreferredSync(): Boolean {
         val mode = repo.preferredSyncMode.value
+        val s3 = repo.s3Config.value
         val dav = repo.webDavConfig.value
         val lan = repo.pairingConfig.value
         return when {
+            mode == "s3" && s3.isConfigured -> { startS3Sync(s3); true }
             mode == "webdav" && dav.isConfigured -> { startWebDavSync(dav); true }
             mode == "lan" && lan.isConfigured -> { startLanSync(lan); true }
+            s3.isConfigured -> { startS3Sync(s3); true }
             dav.isConfigured -> { startWebDavSync(dav); true }
             lan.isConfigured -> { startLanSync(lan); true }
             else -> false

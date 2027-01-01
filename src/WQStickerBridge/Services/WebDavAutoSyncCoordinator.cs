@@ -5,14 +5,15 @@ using System.Threading.Tasks;
 namespace WQStickerBridge.Services;
 
 /// <summary>
-/// Coordinates automatic near-real-time WebDAV sync on Desktop:
-/// 1) Debounced 3-second auto-push whenever the user captures, imports, favorites, renames, or reorders stickers.
-/// 2) Lightweight 60-second HEAD manifest.json polling (0 body bytes, automatic 429 rate-limit backoff)
-///    so stickers added on Android appear automatically on Desktop without manual clicking.
+/// Coordinates automatic near-real-time cloud sync on Desktop (supports BOTH S3-compatible object storage and WebDAV):
+/// 1) Debounced 3-second auto-push whenever the user captures, imports, favorites, renames, reorders, or deletes stickers.
+/// 2) Lightweight 60-second HEAD manifest.json polling (0 body bytes, automatic 429/quota backoff)
+///    so stickers added/deleted on Android sync automatically on Desktop without manual clicking.
 /// </summary>
 public sealed class WebDavAutoSyncCoordinator : IDisposable
 {
     private readonly WebDavSyncService _webDavService;
+    private readonly S3SyncService? _s3Service;
     private readonly SettingsService _settingsService;
     private readonly TimeSpan _debounceDelay;
     private readonly TimeSpan _pollInterval;
@@ -29,9 +30,11 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
         WebDavSyncService webDavService,
         SettingsService settingsService,
         TimeSpan? debounceDelay = null,
-        TimeSpan? pollInterval = null)
+        TimeSpan? pollInterval = null,
+        S3SyncService? s3Service = null)
     {
         _webDavService = webDavService;
+        _s3Service = s3Service;
         _settingsService = settingsService;
         _debounceDelay = debounceDelay ?? TimeSpan.FromSeconds(3);
         _pollInterval = pollInterval ?? TimeSpan.FromSeconds(60);
@@ -51,9 +54,11 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), ct);
-                if (IsEnabledAndConfigured(out var initCfg) && _settingsService.Current.WebDavAutoSyncOnStartup)
+                if (_settingsService.Current.WebDavAutoSyncOnStartup && TryResolveActiveCloud(out var useS3, out var s3Cfg, out var davCfg))
                 {
-                    var res = await _webDavService.SyncBidirectionalAsync(initCfg, null, ct);
+                    var res = useS3
+                        ? await _s3Service!.SyncBidirectionalAsync(s3Cfg!, null, ct)
+                        : await _webDavService.SyncBidirectionalAsync(davCfg!, null, ct);
                     HandleAutoSyncOutcome(res);
                 }
             }
@@ -71,7 +76,7 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     break;
                 }
 
-                if (!IsEnabledAndConfigured(out var cfg) || DateTime.UtcNow < _quotaPauseUntilUtc)
+                if (DateTime.UtcNow < _quotaPauseUntilUtc || !TryResolveActiveCloud(out var useS3, out var s3Cfg, out var davCfg))
                 {
                     backoffMultiplier = 1;
                     continue;
@@ -79,7 +84,10 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
 
                 try
                 {
-                    var probe = await _webDavService.ProbeRemoteManifestAsync(cfg, ct);
+                    var probe = useS3
+                        ? await _s3Service!.ProbeRemoteManifestAsync(s3Cfg!, ct)
+                        : await _webDavService.ProbeRemoteManifestAsync(davCfg!, ct);
+
                     if (probe.RateLimited)
                     {
                         backoffMultiplier = Math.Min(backoffMultiplier * 2, 4);
@@ -90,13 +98,16 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
                     if (!probe.Reachable)
                         continue;
 
+                    string? lastTag = useS3 ? _s3Service!.LastKnownRemoteTag : _webDavService.LastKnownRemoteTag;
                     if (probe.Exists && !string.IsNullOrEmpty(probe.ChangeTag) &&
-                        string.Equals(probe.ChangeTag, _webDavService.LastKnownRemoteTag, StringComparison.Ordinal))
+                        string.Equals(probe.ChangeTag, lastTag, StringComparison.Ordinal))
                     {
-                        continue; // Unchanged
+                        continue; // Unchanged -> 0 body bytes transferred!
                     }
 
-                    var res = await _webDavService.SyncBidirectionalAsync(cfg, null, ct);
+                    var res = useS3
+                        ? await _s3Service!.SyncBidirectionalAsync(s3Cfg!, null, ct)
+                        : await _webDavService.SyncBidirectionalAsync(davCfg!, null, ct);
                     HandleAutoSyncOutcome(res);
                 }
                 catch (OperationCanceledException)
@@ -108,13 +119,18 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
         }, ct);
     }
 
+    public void ResetQuotaBackoff()
+    {
+        _quotaPauseUntilUtc = DateTime.MinValue;
+    }
+
     /// <summary>
-    /// Schedules a debounced background WebDAV push whenever local stickers/metadata change.
+    /// Schedules a debounced background cloud push whenever local stickers/metadata change.
     /// Multiple rapid edits coalesce into a single clean cloud sync.
     /// </summary>
     public void NotifyLocalChange()
     {
-        if (_disposed || !IsEnabledAndConfigured(out _) || DateTime.UtcNow < _quotaPauseUntilUtc)
+        if (_disposed || DateTime.UtcNow < _quotaPauseUntilUtc || !TryResolveActiveCloud(out _, out _, out _))
             return;
 
         CancellationToken token;
@@ -131,10 +147,12 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
             try
             {
                 await Task.Delay(_debounceDelay, token);
-                if (token.IsCancellationRequested || !IsEnabledAndConfigured(out var cfg))
+                if (token.IsCancellationRequested || !TryResolveActiveCloud(out var useS3, out var s3Cfg, out var davCfg))
                     return;
 
-                var res = await _webDavService.SyncBidirectionalAsync(cfg, null, token);
+                var res = useS3
+                    ? await _s3Service!.SyncBidirectionalAsync(s3Cfg!, null, token)
+                    : await _webDavService.SyncBidirectionalAsync(davCfg!, null, token);
                 HandleAutoSyncOutcome(res);
             }
             catch (OperationCanceledException) { }
@@ -146,7 +164,6 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
     {
         if (res.QuotaOrRateLimited)
         {
-            // Stop hammering Jianguoyun when monthly traffic quota / rate limit is hit
             _quotaPauseUntilUtc = DateTime.UtcNow.AddMinutes(30);
             return;
         }
@@ -154,11 +171,46 @@ public sealed class WebDavAutoSyncCoordinator : IDisposable
             AutoSyncCompleted?.Invoke(res);
     }
 
-    private bool IsEnabledAndConfigured(out WebDavConfig config)
+    private bool TryResolveActiveCloud(out bool useS3, out S3Config? s3Config, out WebDavConfig? webDavConfig)
     {
+        useS3 = false;
+        s3Config = null;
+        webDavConfig = null;
+
         var s = _settingsService.Current;
-        config = new WebDavConfig(s.WebDavUrl, s.WebDavFolder, s.WebDavUsername, s.WebDavPassword);
-        return s.WebDavRealtimeSyncEnabled && config.IsConfigured;
+        if (!s.WebDavRealtimeSyncEnabled)
+            return false;
+
+        var s3 = new S3Config(s.S3Endpoint, s.S3Bucket, s.S3Region, s.S3Prefix, s.S3AccessKeyId, s.S3SecretAccessKey, s.S3ForcePathStyle);
+        var dav = new WebDavConfig(s.WebDavUrl, s.WebDavFolder, s.WebDavUsername, s.WebDavPassword);
+        string mode = (s.PreferredSyncMode ?? string.Empty).Trim().ToLowerInvariant();
+
+        if (mode == "s3" && _s3Service != null && s3.IsConfigured)
+        {
+            useS3 = true;
+            s3Config = s3;
+            return true;
+        }
+        if (mode == "webdav" && dav.IsConfigured)
+        {
+            useS3 = false;
+            webDavConfig = dav;
+            return true;
+        }
+        // If user switched to LAN or unset, still auto-sync configured S3 first, else WebDAV
+        if (_s3Service != null && s3.IsConfigured)
+        {
+            useS3 = true;
+            s3Config = s3;
+            return true;
+        }
+        if (dav.IsConfigured)
+        {
+            useS3 = false;
+            webDavConfig = dav;
+            return true;
+        }
+        return false;
     }
 
     public void Dispose()

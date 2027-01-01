@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private readonly QQWindowTrackerService _qqTracker;
     private readonly LanSyncServerService _lanSyncServer;
     private readonly WebDavSyncService _webDavSyncService;
+    private readonly S3SyncService _s3SyncService;
     private readonly WebDavAutoSyncCoordinator _webDavAutoSync;
     private readonly TrayIconService _trayService;
     private readonly WeChatEnvironmentInfo _weChatEnv;
@@ -61,7 +62,8 @@ public partial class MainWindow : Window
         _qqTracker = new QQWindowTrackerService(Dispatcher);
         _lanSyncServer = new LanSyncServerService(_libraryService, _settingsService);
         _webDavSyncService = new WebDavSyncService(_libraryService, _settingsService);
-        _webDavAutoSync = new WebDavAutoSyncCoordinator(_webDavSyncService, _settingsService);
+        _s3SyncService = new S3SyncService(_libraryService, _settingsService);
+        _webDavAutoSync = new WebDavAutoSyncCoordinator(_webDavSyncService, _settingsService, s3Service: _s3SyncService);
         _weChatEnv = WeChatPathDetector.Detect();
         _trayService = new TrayIconService(
             _settingsService.Current.AutoCaptureClipboard,
@@ -142,6 +144,15 @@ public partial class MainWindow : Window
             {
                 LoadInitialStickers();
                 SetStatus("WebDAV 云同步已完成，表情库已自动刷新");
+            });
+        };
+
+        _s3SyncService.LibraryUpdated += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                LoadInitialStickers();
+                SetStatus("S3 对象存储同步已完成，表情库已自动刷新");
             });
         };
 
@@ -1769,8 +1780,9 @@ public partial class MainWindow : Window
 
     private void OnOpenMobileSyncClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new MobileSyncWindow(_lanSyncServer, _webDavSyncService, _settingsService) { Owner = this };
+        var dlg = new MobileSyncWindow(_lanSyncServer, _webDavSyncService, _s3SyncService, _settingsService) { Owner = this };
         dlg.ShowDialog();
+        _webDavAutoSync.ResetQuotaBackoff();
         UpdateMobileSyncVisual();
     }
 

@@ -671,6 +671,8 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
 
     var milkTea = CommonEmojiCatalog.Filter("全部", "奶茶", Array.Empty<string>()).ToList();
     Assert(milkTea.Any(e => e.Glyph == "🧋"), $"Emoji Chinese keyword search '奶茶' finds 🧋 (got {milkTea.Count})");
+    var zhuHe = CommonEmojiCatalog.Filter("氛围", "祝", Array.Empty<string>()).ToList();
+    Assert(zhuHe.Any(e => e.Glyph == "㊗️"), $"Emoji Chinese keyword search '祝' finds ㊗️ (got {zhuHe.Count})");
 
     var recentFiltered = CommonEmojiCatalog.Filter("最近", "", new[] { "😂", "👍", "🧋" }).Select(e => e.Glyph).ToArray();
     Assert(recentFiltered.SequenceEqual(new[] { "😂", "👍", "🧋" }),
@@ -1095,6 +1097,218 @@ using (var darkCanvas = new System.Drawing.Bitmap(320, 320))
     Assert(AppUpdateService.IsNewerVersion("v1.7.1", "1.7.0"), "SemVer v1.7.1 > 1.7.0");
     Assert(!AppUpdateService.IsNewerVersion("v1.7.0", "1.7.0"), "SemVer v1.7.0 == 1.7.0 (not newer)");
     Assert(!AppUpdateService.IsNewerVersion("v1.6.9", "1.7.0"), "SemVer v1.6.9 < 1.7.0");
+}
+
+// 30. S3SigV4Signer + S3SyncService end-to-end bidirectional sync & LWW deletion tombstones
+{
+    // 30a. Path-style vs Virtual-Hosted URL & deterministic AWS4-HMAC-SHA256 signature check
+    var r2Cfg = new S3Config("https://acct123.r2.cloudflarestorage.com", "my-stickers", "auto", "WQStickerBridge", "AKIAEXAMPLE", "SECRETKEY123", ForcePathStyle: true);
+    var (r2Uri, r2Path) = S3SigV4Signer.BuildRequestTarget(r2Cfg, "WQStickerBridge/manifest.json");
+    Assert(r2Uri.AbsoluteUri == "https://acct123.r2.cloudflarestorage.com/my-stickers/WQStickerBridge/manifest.json" && r2Path == "/my-stickers/WQStickerBridge/manifest.json",
+        $"S3SigV4Signer Path-Style URL correct ({r2Uri.AbsoluteUri})");
+
+    var ossCfg = new S3Config("https://oss-cn-hangzhou.aliyuncs.com", "my-stickers", "cn-hangzhou", "WQStickerBridge", "AKIAEXAMPLE", "SECRETKEY123", ForcePathStyle: false);
+    var (ossUri, ossPath) = S3SigV4Signer.BuildRequestTarget(ossCfg, "WQStickerBridge/manifest.json");
+    Assert(ossUri.AbsoluteUri == "https://my-stickers.oss-cn-hangzhou.aliyuncs.com/WQStickerBridge/manifest.json" && ossPath == "/WQStickerBridge/manifest.json",
+        $"S3SigV4Signer Virtual-Hosted URL correct ({ossUri.AbsoluteUri})");
+
+    var fixedTime = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    using var signedReq = S3SigV4Signer.CreateSignedRequest(System.Net.Http.HttpMethod.Get, r2Cfg, "WQStickerBridge/manifest.json", utcNowOverride: fixedTime);
+    string authVal = signedReq.Headers.GetValues("Authorization").First();
+    Assert(authVal.StartsWith("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20270101/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="),
+        $"S3SigV4Signer produces valid AWS4-HMAC-SHA256 Authorization header");
+
+    // 30b. Full in-memory Mock S3 server enforcing SigV4 header presence & SHA-256 payload digest
+    var tmpS3A = Path.Combine(Path.GetTempPath(), "wq_s3_a_" + Guid.NewGuid().ToString("N")[..8]);
+    var tmpS3B = Path.Combine(Path.GetTempPath(), "wq_s3_b_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(tmpS3A);
+    Directory.CreateDirectory(tmpS3B);
+
+    var s3Objects = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+    var s3Listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    s3Listener.Start();
+    int s3Port = ((System.Net.IPEndPoint)s3Listener.LocalEndpoint).Port;
+    using var s3Cts = new CancellationTokenSource();
+
+    _ = Task.Run(async () =>
+    {
+        while (!s3Cts.IsCancellationRequested)
+        {
+            System.Net.Sockets.TcpClient cli;
+            try { cli = await s3Listener.AcceptTcpClientAsync(s3Cts.Token); }
+            catch { break; }
+
+            _ = Task.Run(async () =>
+            {
+                using (cli)
+                {
+                    using var st = cli.GetStream();
+                    using var ms = new MemoryStream();
+                    byte[] buf = new byte[4096];
+                    int headerEnd = -1;
+                    byte[] leftover = Array.Empty<byte>();
+                    while (ms.Length < 65536)
+                    {
+                        int n = await st.ReadAsync(buf);
+                        if (n <= 0) return;
+                        ms.Write(buf, 0, n);
+                        var raw = ms.GetBuffer();
+                        int tot = (int)ms.Length;
+                        for (int i = 0; i <= tot - 4; i++)
+                        {
+                            if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n')
+                            {
+                                headerEnd = i;
+                                int rem = tot - (i + 4);
+                                leftover = rem > 0 ? raw.AsSpan(i + 4, rem).ToArray() : Array.Empty<byte>();
+                                break;
+                            }
+                        }
+                        if (headerEnd >= 0) break;
+                    }
+
+                    string hText = System.Text.Encoding.ASCII.GetString(ms.GetBuffer(), 0, headerEnd);
+                    var lines = hText.Split("\r\n");
+                    var reqParts = lines[0].Split(' ');
+                    string method = reqParts[0].ToUpperInvariant();
+                    string rawTarget = reqParts[1];
+                    int qIdx = rawTarget.IndexOf('?');
+                    string path = Uri.UnescapeDataString(qIdx >= 0 ? rawTarget[..qIdx] : rawTarget);
+                    string query = qIdx >= 0 ? rawTarget[(qIdx + 1)..] : string.Empty;
+
+                    var headers = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        int col = lines[i].IndexOf(':');
+                        if (col > 0) headers[lines[i][..col].Trim()] = lines[i][(col + 1)..].Trim();
+                    }
+
+                    int cl = headers.TryGetValue("content-length", out var cls) && int.TryParse(cls, out var clv) ? clv : 0;
+                    byte[] body = new byte[cl];
+                    if (cl > 0)
+                    {
+                        int copied = Math.Min(leftover.Length, cl);
+                        Buffer.BlockCopy(leftover, 0, body, 0, copied);
+                        while (copied < cl)
+                        {
+                            int n = await st.ReadAsync(body.AsMemory(copied, cl - copied));
+                            if (n <= 0) break;
+                            copied += n;
+                        }
+                    }
+
+                    async Task Send(int code, string reason, byte[]? payload = null, string? etag = null)
+                    {
+                        payload ??= Array.Empty<byte>();
+                        string etagHdr = string.IsNullOrEmpty(etag) ? "" : $"ETag: {etag}\r\n";
+                        var resp = $"HTTP/1.1 {code} {reason}\r\n{etagHdr}Content-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+                        await st.WriteAsync(System.Text.Encoding.ASCII.GetBytes(resp));
+                        if (method != "HEAD" && payload.Length > 0) await st.WriteAsync(payload);
+                        await st.FlushAsync();
+                    }
+
+                    // Enforce AWS4-HMAC-SHA256 + valid access key + matching x-amz-content-sha256
+                    bool hasSig = headers.TryGetValue("authorization", out var auth) &&
+                                  auth.StartsWith("AWS4-HMAC-SHA256 Credential=AK_TEST_123/");
+                    bool hasHash = headers.TryGetValue("x-amz-content-sha256", out var hVal) &&
+                                   string.Equals(hVal, S3SigV4Signer.Sha256Hex(body), StringComparison.OrdinalIgnoreCase);
+                    if (!hasSig || !hasHash)
+                    {
+                        await Send(403, "Forbidden", System.Text.Encoding.UTF8.GetBytes("<Error><Code>SignatureDoesNotMatch</Code></Error>"));
+                        return;
+                    }
+
+                    if (method == "GET" && query.Contains("list-type=2"))
+                    {
+                        await Send(200, "OK", System.Text.Encoding.UTF8.GetBytes("<ListBucketResult/>"));
+                    }
+                    else if (method == "PUT")
+                    {
+                        s3Objects[path] = body;
+                        string etag = $"\"{S3SigV4Signer.Sha256Hex(body)[..16]}\"";
+                        await Send(200, "OK", null, etag);
+                    }
+                    else if (method == "DELETE")
+                    {
+                        s3Objects.TryRemove(path, out _);
+                        await Send(204, "No Content");
+                    }
+                    else if (method == "GET" || method == "HEAD")
+                    {
+                        if (s3Objects.TryGetValue(path, out var data))
+                        {
+                            string etag = $"\"{S3SigV4Signer.Sha256Hex(data)[..16]}\"";
+                            await Send(200, "OK", data, etag);
+                        }
+                        else
+                        {
+                            await Send(404, "Not Found");
+                        }
+                    }
+                    else
+                    {
+                        await Send(405, "Method Not Allowed");
+                    }
+                }
+            });
+        }
+    });
+
+    try
+    {
+        byte[] MakeS3Png(System.Drawing.Color c)
+        {
+            using var b = new System.Drawing.Bitmap(40, 40);
+            using var g = System.Drawing.Graphics.FromImage(b);
+            g.Clear(c);
+            g.FillEllipse(System.Drawing.Brushes.White, 8, 8, 24, 24);
+            return ScreenCaptureHelper.BitmapToPngBytes(b);
+        }
+
+        var libA = new StickerLibraryService(tmpS3A);
+        var setA = new SettingsService(tmpS3A);
+        libA.ImportBytesAsync(MakeS3Png(System.Drawing.Color.DeepSkyBlue), StickerSource.DragDropImport, "S3表情A").GetAwaiter().GetResult();
+
+        var libB = new StickerLibraryService(tmpS3B);
+        var setB = new SettingsService(tmpS3B);
+        libB.ImportBytesAsync(MakeS3Png(System.Drawing.Color.Gold), StickerSource.DragDropImport, "S3表情B").GetAwaiter().GetResult();
+
+        var s3A = new S3SyncService(libA, setA);
+        var s3B = new S3SyncService(libB, setB);
+
+        var goodS3 = new S3Config($"http://127.0.0.1:{s3Port}", "wq-bucket", "auto", "WQStickerBridge", "AK_TEST_123", "SK_SECRET_XYZ", ForcePathStyle: true);
+        var badS3 = goodS3 with { AccessKeyId = "WRONG_AK" };
+
+        var badRes = s3A.TestConnectionAsync(badS3).GetAwaiter().GetResult();
+        Assert(!badRes.Success && badRes.Message.Contains("SignatureDoesNotMatch"), $"S3 rejects invalid key cleanly ({badRes.Message})");
+
+        var okRes = s3A.TestConnectionAsync(goodS3).GetAwaiter().GetResult();
+        Assert(okRes.Success, $"S3 TestConnection succeeds with SigV4 ({okRes.Message})");
+
+        var rA1 = s3A.SyncBidirectionalAsync(goodS3).GetAwaiter().GetResult();
+        var rB1 = s3B.SyncBidirectionalAsync(goodS3).GetAwaiter().GetResult();
+        var rA2 = s3A.SyncBidirectionalAsync(goodS3).GetAwaiter().GetResult();
+        Assert(rA1.Success && rA1.Uploaded == 1 && rB1.Downloaded == 1 && rB1.Uploaded == 1 && rA2.Downloaded == 1 && libA.GetSnapshotOrdered().Count == 2 && libB.GetSnapshotOrdered().Count == 2,
+            $"S3 bidirectional sync merges both devices cleanly (A={libA.GetSnapshotOrdered().Count}, B={libB.GetSnapshotOrdered().Count})");
+
+        var delItem = libA.GetSnapshotOrdered().First(x => x.DisplayName == "S3表情A");
+        libA.Delete(delItem);
+        var rDelA = s3A.SyncBidirectionalAsync(goodS3).GetAwaiter().GetResult();
+        var rDelB = s3B.SyncBidirectionalAsync(goodS3).GetAwaiter().GetResult();
+        Assert(rDelA.Success && rDelB.Success && libA.GetSnapshotOrdered().Count == 1 && libB.GetSnapshotOrdered().Count == 1,
+            $"S3 LWW deletion tombstone propagates A -> S3 -> B cleanly");
+
+        string s3Qr = S3SyncService.BuildConfigQrPayload(goodS3);
+        Assert(s3Qr.Contains("\"type\":\"s3\"") && s3Qr.Contains("wq-bucket") && s3Qr.Contains("SK_SECRET_XYZ"),
+            "S3SyncService.BuildConfigQrPayload encodes type=s3 cleanly");
+    }
+    finally
+    {
+        s3Cts.Cancel();
+        try { s3Listener.Stop(); } catch { }
+        try { Directory.Delete(tmpS3A, recursive: true); } catch { }
+        try { Directory.Delete(tmpS3B, recursive: true); } catch { }
+    }
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

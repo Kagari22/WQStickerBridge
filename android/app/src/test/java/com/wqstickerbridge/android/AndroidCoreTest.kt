@@ -3,6 +3,8 @@ package com.wqstickerbridge.android
 import com.wqstickerbridge.android.data.CommonEmojiCatalog
 import com.wqstickerbridge.android.data.PairingQrParser
 import com.wqstickerbridge.android.data.QrParseResult
+import com.wqstickerbridge.android.data.S3Config
+import com.wqstickerbridge.android.data.S3SigV4Signer
 import com.wqstickerbridge.android.data.StickerRepository
 import com.wqstickerbridge.android.data.WebDavConfig
 import com.wqstickerbridge.android.data.WebDavSyncEngine
@@ -50,10 +52,11 @@ class AndroidCoreTest {
     }
 
     @Test
-    fun emojiCatalog_matchesDesktop142WithChicken() {
-        assertEquals(142, CommonEmojiCatalog.all.size)
-        assertEquals(142, CommonEmojiCatalog.all.map { it.glyph }.distinct().size)
+    fun emojiCatalog_matchesDesktop143WithChickenAndCongrats() {
+        assertEquals(143, CommonEmojiCatalog.all.size)
+        assertEquals(143, CommonEmojiCatalog.all.map { it.glyph }.distinct().size)
         assertTrue(CommonEmojiCatalog.filter("全部", "小鸡", emptyList()).any { it.glyph == "🐔" })
+        assertTrue(CommonEmojiCatalog.filter("氛围", "祝", emptyList()).any { it.glyph == "㊗️" })
         assertTrue(CommonEmojiCatalog.filter("全部", "奶茶", emptyList()).any { it.glyph == "🧋" })
         val recent = CommonEmojiCatalog.filter("最近", "", listOf("🐔", "😂", "👍")).map { it.glyph }
         assertEquals(listOf("🐔", "😂", "👍"), recent)
@@ -133,5 +136,31 @@ class AndroidCoreTest {
         )
         assertEquals(1002L, del3["abc123"])
         assertFalse(readd3.containsKey("abc123"))
+    }
+
+    @Test
+    fun s3QrParserAndSigV4Signer_matchDesktopProtocolExactly() {
+        val rawS3 = """{"v":1,"type":"s3","ep":"https://acct123.r2.cloudflarestorage.com","bucket":"my-stickers","region":"auto","prefix":"WQStickerBridge","ak":"AKIAEXAMPLE","sk":"SECRETKEY123","pathStyle":true}"""
+        val parsed = PairingQrParser.parseAny(rawS3) as? QrParseResult.S3
+        assertNotNull(parsed)
+        val cfg = parsed!!.config
+        assertEquals("https://acct123.r2.cloudflarestorage.com", cfg.endpoint)
+        assertEquals("my-stickers", cfg.bucket)
+        assertEquals("auto", cfg.region)
+        assertEquals("WQStickerBridge", cfg.keyPrefix)
+        assertEquals("AKIAEXAMPLE", cfg.accessKeyId)
+        assertEquals("SECRETKEY123", cfg.secretAccessKey)
+        assertTrue(cfg.forcePathStyle)
+
+        val r2Target = S3SigV4Signer.buildTarget(cfg, "WQStickerBridge/manifest.json")
+        assertEquals("https://acct123.r2.cloudflarestorage.com/my-stickers/WQStickerBridge/manifest.json", r2Target.fullUrl)
+
+        val ossCfg = S3Config("https://oss-cn-hangzhou.aliyuncs.com", "my-stickers", "cn-hangzhou", "WQStickerBridge", "AK", "SK", forcePathStyle = false)
+        val ossTarget = S3SigV4Signer.buildTarget(ossCfg, "WQStickerBridge/manifest.json")
+        assertEquals("https://my-stickers.oss-cn-hangzhou.aliyuncs.com/WQStickerBridge/manifest.json", ossTarget.fullUrl)
+
+        val req = S3SigV4Signer.buildSignedRequest("GET", cfg, "WQStickerBridge/manifest.json", utcEpochMs = 1798761600000L)
+        val auth = req.header("Authorization") ?: ""
+        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20270101/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="))
     }
 }

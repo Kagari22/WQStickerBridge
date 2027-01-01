@@ -1049,7 +1049,7 @@ private fun EmojiTab(
         }
 
         Text(
-            text = "点击任意 Emoji 秒复制到剪贴板（与桌面端 142 个 Emoji 同步）",
+            text = "点击任意 Emoji 秒复制到剪贴板（与桌面端 143 个 Emoji 同步）",
             color = WQColors.TextMuted,
             fontSize = 11.5.sp,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -1105,11 +1105,21 @@ private fun SyncTab(
 ) {
     val pairing by viewModel.pairingConfig.collectAsState()
     val webDav by viewModel.webDavConfig.collectAsState()
+    val s3 by viewModel.s3Config.collectAsState()
     val syncMode by viewModel.preferredSyncMode.collectAsState()
     val autoRealtime by viewModel.autoRealtimeSync.collectAsState()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
     val updateStatus by viewModel.updateStatusText.collectAsState()
     val availableUpdate by viewModel.availableUpdate.collectAsState()
+
+    var s3EpInput by remember(s3.endpoint) { mutableStateOf(s3.endpoint) }
+    var s3BucketInput by remember(s3.bucket) { mutableStateOf(s3.bucket) }
+    var s3RegionInput by remember(s3.region) { mutableStateOf(s3.region) }
+    var s3PrefixInput by remember(s3.keyPrefix) { mutableStateOf(s3.keyPrefix) }
+    var s3AkInput by remember(s3.accessKeyId) { mutableStateOf(s3.accessKeyId) }
+    var s3SkInput by remember(s3.secretAccessKey) { mutableStateOf(s3.secretAccessKey) }
+    var s3PathStyleInput by remember(s3.forcePathStyle) { mutableStateOf(s3.forcePathStyle) }
+    var showS3Sk by remember { mutableStateOf(false) }
 
     var davUrlInput by remember(webDav.baseUrl) { mutableStateOf(webDav.baseUrl) }
     var davFolderInput by remember(webDav.remoteFolder) { mutableStateOf(webDav.remoteFolder) }
@@ -1160,7 +1170,7 @@ private fun SyncTab(
                         Text("扫码一键配置并同步", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "自动识别 WebDAV 云配置码（5G通用）或局域网配对码",
+                            "自动识别 S3 对象存储 / WebDAV 云盘 / 局域网配对二维码",
                             color = Color(0xFFA7F3D0),
                             fontSize = 12.sp
                         )
@@ -1248,7 +1258,7 @@ private fun SyncTab(
             }
         }
 
-        // 2. Mode Segmented Toggle (WebDAV Cloud vs LAN Wi-Fi)
+        // 2. 3-Mode Segmented Toggle (S3 Object Storage vs WebDAV vs LAN Wi-Fi)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1258,7 +1268,26 @@ private fun SyncTab(
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            val isWebDav = syncMode != "lan"
+            val isS3 = syncMode == "s3"
+            val isWebDav = syncMode == "webdav"
+            val isLan = syncMode == "lan"
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isS3) Color(0xFF13392E) else Color.Transparent)
+                    .border(1.dp, if (isS3) WQColors.AccentEmerald else Color.Transparent, RoundedCornerShape(10.dp))
+                    .clickable { viewModel.setPreferredSyncMode("s3") }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "⚡ S3 存储",
+                    color = if (isS3) Color(0xFF6EE7B7) else WQColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (isS3) FontWeight.Bold else FontWeight.Normal
+                )
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1270,9 +1299,9 @@ private fun SyncTab(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "☁️ WebDAV 云同步",
+                    text = "☁️ WebDAV",
                     color = if (isWebDav) Color(0xFF6EE7B7) else WQColors.TextSecondary,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = if (isWebDav) FontWeight.Bold else FontWeight.Normal
                 )
             }
@@ -1280,22 +1309,227 @@ private fun SyncTab(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (!isWebDav) Color(0xFF16324A) else Color.Transparent)
-                    .border(1.dp, if (!isWebDav) WQColors.AccentSky else Color.Transparent, RoundedCornerShape(10.dp))
+                    .background(if (isLan) Color(0xFF16324A) else Color.Transparent)
+                    .border(1.dp, if (isLan) WQColors.AccentSky else Color.Transparent, RoundedCornerShape(10.dp))
                     .clickable { viewModel.setPreferredSyncMode("lan") }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "📶 局域网 Wi-Fi 直连",
-                    color = if (!isWebDav) Color(0xFF7DD3FC) else WQColors.TextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (!isWebDav) FontWeight.Bold else FontWeight.Normal
+                    text = "📶 局域网",
+                    color = if (isLan) Color(0xFF7DD3FC) else WQColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (isLan) FontWeight.Bold else FontWeight.Normal
                 )
             }
         }
 
-        if (syncMode != "lan") {
+        if (syncMode == "s3") {
+            // 3S. S3-Compatible Object Storage Sync Card (R2 / COS / OSS / Qiniu / MinIO)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(WQColors.BgCard)
+                    .border(1.dp, WQColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("S3 兼容对象存储（5G 极速 · 无月限流）", color = WQColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        Triple("R2", "https://<AccountID>.r2.cloudflarestorage.com", "auto" to true),
+                        Triple("腾讯COS", "https://cos.ap-shanghai.myqcloud.com", "ap-shanghai" to false),
+                        Triple("阿里OSS", "https://oss-cn-hangzhou.aliyuncs.com", "cn-hangzhou" to false),
+                        Triple("七牛云", "https://s3.cn-east-1.qiniucs.com", "cn-east-1" to true),
+                        Triple("MinIO", "http://192.168.1.5:9000", "us-east-1" to true)
+                    ).forEach { (label, ep, regPath) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF142A3A))
+                                .border(1.dp, Color(0xFF244963), RoundedCornerShape(7.dp))
+                                .clickable {
+                                    s3EpInput = ep
+                                    s3RegionInput = regPath.first
+                                    s3PathStyleInput = regPath.second
+                                    if (s3PrefixInput.isBlank()) s3PrefixInput = "WQStickerBridge"
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(label, color = Color(0xFF7DD3FC), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if (s3.lastSyncEpochMs > 0L) {
+                    val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(s3.lastSyncEpochMs))
+                    Text("上次 S3 同步：$timeStr", color = WQColors.AccentSky, fontSize = 11.5.sp)
+                }
+
+                OutlinedTextField(
+                    value = s3EpInput,
+                    onValueChange = { s3EpInput = it },
+                    label = { Text("Endpoint（如 https://xxx.r2.cloudflarestorage.com）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
+                    colors = darkFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = s3BucketInput,
+                        onValueChange = { s3BucketInput = it },
+                        label = { Text("Bucket") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    OutlinedTextField(
+                        value = s3RegionInput,
+                        onValueChange = { s3RegionInput = it },
+                        label = { Text("Region") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = s3AkInput,
+                        onValueChange = { s3AkInput = it },
+                        label = { Text("Access Key ID") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1.4f)
+                    )
+                    OutlinedTextField(
+                        value = s3PrefixInput,
+                        onValueChange = { s3PrefixInput = it },
+                        label = { Text("前缀目录") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = darkFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = s3SkInput,
+                    onValueChange = { s3SkInput = it },
+                    label = { Text("Secret Access Key") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(11.dp),
+                    visualTransformation = if (showS3Sk) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showS3Sk = !showS3Sk }) {
+                            Icon(
+                                if (showS3Sk) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "显示密钥",
+                                tint = WQColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    colors = darkFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Path-Style 路径模式", color = WQColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("R2/MinIO/七牛开启；腾讯COS/阿里OSS关闭", color = WQColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = s3PathStyleInput,
+                        onCheckedChange = { s3PathStyleInput = it },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = WQColors.AccentEmerald)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.testS3Connection(s3EpInput, s3BucketInput, s3RegionInput, s3PrefixInput, s3AkInput, s3SkInput, s3PathStyleInput)
+                        },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1f).height(45.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("测试连接", color = WQColors.TextPrimary)
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.updateS3Config(s3EpInput, s3BucketInput, s3RegionInput, s3PrefixInput, s3AkInput, s3SkInput, s3PathStyleInput)
+                            viewModel.startS3Sync()
+                        },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1.4f).height(45.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WQColors.AccentEmerald)
+                    ) {
+                        Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即 S3 同步", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Text(
+                    text = "💡 推荐在电脑端填好 R2 / COS / OSS / 七牛云后点「📱 手机扫码」，扫一下即可自动导入所有 S3 参数！",
+                    color = WQColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.5.sp
+                )
+            }
+
+            // Shared Realtime Auto-Sync Toggle Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(WQColors.BgCard)
+                    .border(
+                        1.dp,
+                        if (autoRealtime) WQColors.AccentEmerald.copy(alpha = 0.55f) else WQColors.BorderSubtle,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("实时自动云同步", color = WQColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "打开/切回 App 秒级增量拉取电脑新表情；手机导入/删除 2.5 秒自动上云；悬浮球开启时每 60 秒 0 流量 HEAD 检测",
+                            color = WQColors.TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.5.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = autoRealtime,
+                        onCheckedChange = { viewModel.setAutoRealtimeSync(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = WQColors.AccentEmerald
+                        )
+                    )
+                }
+            }
+        } else if (syncMode == "webdav") {
             // 3A. WebDAV Cloud Sync Card (5G / Any Network)
             Column(
                 modifier = Modifier

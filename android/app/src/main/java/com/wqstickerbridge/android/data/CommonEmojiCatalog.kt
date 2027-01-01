@@ -8,7 +8,7 @@ data class EmojiEntry(
 )
 
 /**
- * Exact 142 common emojis mirrored from Desktop CommonEmojiCatalog.cs (including 🐔).
+ * Exact 143 common emojis mirrored from Desktop CommonEmojiCatalog.cs (including 🐔 and ㊗️).
  */
 object CommonEmojiCatalog {
     val categories = listOf("全部", "最近", "表情", "手势", "氛围", "动物食物", "日常")
@@ -109,6 +109,7 @@ object CommonEmojiCatalog {
         EmojiEntry("⚡", "闪电", "氛围", "kuai 效率 速度 冲"),
         EmojiEntry("🎉", "拉花庆祝", "氛围", "gong xi 恭喜 撒花 派对"),
         EmojiEntry("🎊", "彩球庆祝", "氛围", "庆祝 开心 节日"),
+        EmojiEntry("㊗️", "祝贺", "氛围", "zhu zhu he 祝 恭喜 祝福 庆祝 节日 新年 喜庆"),
         EmojiEntry("🏆", "奖杯", "氛围", "第一 冠军 厉害 牛"),
         EmojiEntry("🎁", "礼物", "氛围", "生日 福利 惊喜"),
         EmojiEntry("🌹", "玫瑰花", "氛围", "hua 浪漫 谢谢 鲜花"),

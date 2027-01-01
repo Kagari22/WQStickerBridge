@@ -283,7 +283,7 @@ public sealed class LanSyncServerService : IDisposable
                     var resp = new
                     {
                         device = Environment.MachineName,
-                        version = "1.7.3",
+                        version = "1.8.0",
                         serverTimeUtc = DateTime.UtcNow,
                         stickerCount = dtos.Count,
                         recentEmojis = _settingsService.Current.RecentEmojis ?? new List<string>(),
